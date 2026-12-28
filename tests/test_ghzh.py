@@ -209,3 +209,96 @@ class TestStandalone(unittest.TestCase):
             report = ghzh.format_report(_meta(), "Some readme paragraph.")
         for sec in ("干什么的", "README 要点", "值不值得用", "适合谁"):
             self.assertIn(sec, report)
+
+
+class TestPolish(unittest.TestCase):
+    def test_classify_resource(self):
+        tags = ghzh.classify("awesome", "Awesome lists about topics",
+                             ["awesome", "awesome-list"])
+        self.assertIn("resource", tags)
+        self.assertNotEqual(tags, ["other"])
+
+    def test_classify_new_categories(self):
+        self.assertIn("web", ghzh.classify("x", "a frontend react app"))
+        self.assertIn("security",
+                      ghzh.classify("x", "vulnerability scanner security"))
+        self.assertIn("data", ghzh.classify("x", "dataset analytics etl"))
+        self.assertIn("devops", ghzh.classify("x", "kubernetes deployment"))
+
+    def test_excerpt_filters_ads(self):
+        readme = ("# proj\n\nCheck out my macOS app Supercharge\n\n"
+                  "My open source work is supported by the community\n\n"
+                  "Special thanks to sponsors. Follow me on Twitter, "
+                  "subscribe RSS\n\n"
+                  "## Contents\n\n- Platforms\n- Languages\n- Gaming\n\n"
+                  "## Installation\n\n```bash\npip install proj\n```\n")
+        out = ghzh.extract_readme_excerpt(readme)
+        self.assertNotIn("Supercharge", out)
+        self.assertNotIn("Twitter", out)
+        self.assertNotIn("supported by", out)
+        self.assertIn("Contents", out)
+        self.assertIn("pip install proj", out)
+
+    def test_excerpt_truncate_paragraph(self):
+        readme = "## Features\n\n" + "\n\n".join(
+            f"Feature paragraph number {i} with some detail text."
+            for i in range(50))
+        out = ghzh.extract_readme_excerpt(readme, limit=300)
+        self.assertLessEqual(len(out), 340)
+        self.assertNotIn("Feature paragraph number 49", out)
+
+    def test_term_dictionary(self):
+        ghzh._translate_cache.clear()
+        with patch.object(ghzh, "_translate_google", lambda t: t):
+            out, ok = ghzh.translate_zh(
+                "Awesome lists of open source frameworks and libraries")
+        self.assertTrue(ok)
+        self.assertIn("精选清单", out)
+        self.assertIn("开源", out)
+        self.assertIn("框架", out)
+        self.assertNotIn("精彩列表", out)
+
+    def test_post_fix(self):
+        self.assertEqual(ghzh._fix_translation("精彩列表"),
+                         "精选清单")
+        self.assertIn("暂时不接受拉取请求",
+                      ghzh._fix_translation("拉取请求暂时被禁用"))
+
+    def test_install_command_not_translated(self):
+        ghzh._translate_cache.clear()
+        with patch.object(ghzh, "_translate_google",
+                          lambda t: t.replace("install", "安装")):
+            out, ok = ghzh.translate_zh(
+                "Install it:\n\npip install awesome-tool\n")
+        self.assertIn("pip install awesome-tool", out)
+
+    def test_audience_specific(self):
+        meta = _meta()
+        meta["topics"] = ["awesome-list"]
+        text = ghzh.audience_text(meta, ["resource"])
+        self.assertIn("精选资源", text)
+        meta2 = _meta()
+        meta2["topics"] = ["llm", "agent"]
+        text2 = ghzh.audience_text(meta2, ["ai"])
+        self.assertIn("大模型", text2)
+        self.assertIn("Python", text2)
+
+
+class TestDSReviewFixes(unittest.TestCase):
+    def test_fix_keeps_newlines(self):
+        out = ghzh._fix_translation("## 功能\n\n这是说明")
+        self.assertIn("\n\n", out)
+
+    def test_resource_not_overbroad(self):
+        self.assertNotIn("resource", ghzh.classify(
+            "x/tool", "An awesome tool with list of resources"))
+        self.assertIn("resource", ghzh.classify(
+            "awesome", "Awesome lists", ["awesome"]))
+
+    def test_ad_filter_no_false_kill(self):
+        readme = ("# x\n\nA Twitter API client. Supported by "
+                  "Windows and Linux.\n\n## Supported platforms\n\n"
+                  "- Windows\n- Linux\n- macOS\n")
+        out = ghzh.extract_readme_excerpt(readme)
+        self.assertIn("Twitter API", out)
+        self.assertIn("Windows", out)

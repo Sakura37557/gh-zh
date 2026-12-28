@@ -5,7 +5,9 @@
 gh-zh 是一个零依赖的 Python 小工具，帮你把 GitHub 项目变成中文能看懂的样子：
 
 - **单项目中文解读（独立模式）**：贴一个仓库链接，直接输出中文报告——干什么的、README 要点、值不值得用、适合谁。**不需要 AI 助手、不需要任何 key**，下载就能用。
-- **趋势榜中文筛选层**：抓 GitHub Trending，简介自动译成中文，每项标注分类（AI / 金融 / 游戏 / 工具），只看你关心的领域。
+- **趋势榜中文筛选层**：抓 GitHub Trending，简介自动译成中文，每项标注分类（资源清单 / AI / 金融 / 游戏 / 前端 / 安全 / 数据 / 运维 / 工具），只看你关心的领域。
+- **README 要点清洗**：自动跳过广告、赞助、社交链接段落，优先提取目录、功能列表和安装命令（命令保留原文不翻译），截断按段落完整性。
+- **术语词典**：awesome list → 精选清单、repository → 仓库、framework → 框架等常见词预替换，翻译后修正机翻腔。
 
 ## 快速开始
 
@@ -76,9 +78,14 @@ python3 ghzh.py explain anthropics/skills --ai
 
 | 标签 | 覆盖 |
 |---|---|
+| `resource` | awesome 精选清单 / 资源汇总 |
 | `ai` | AI / LLM / Agent / 大模型相关 |
 | `finance` | 金融 / 量化 / 交易 / 加密货币 |
 | `game` | 游戏 / Unity / Unreal / Godot |
+| `web` | 前端 / React / Vue / 浏览器扩展 |
+| `security` | 安全 / 漏洞 / 渗透测试 |
+| `data` | 数据集 / 数据库 / 数据分析 |
+| `devops` | Kubernetes / Docker / 部署运维 |
 | `tool` | CLI / SDK / 框架等开发工具 |
 | `other` | 以上都不沾 |
 

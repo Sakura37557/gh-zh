@@ -28,6 +28,10 @@ README_LIMIT = 6000
 # ---------------------------------------------------------------- 分类
 
 CATEGORY_KEYWORDS: dict[str, list[str]] = {
+    "resource": [
+        "awesome-list", "awesome lists", "awesome list",
+        "curated list", "精选清单", "资源清单", "资源汇总",
+    ],
     "ai": [
         "ai", "llm", "agent", "gpt", "chatgpt", "claude", "openai",
         "machine learning", "deep learning", "neural", "transformer",
@@ -43,6 +47,23 @@ CATEGORY_KEYWORDS: dict[str, list[str]] = {
         "game", "unity", "unreal", "godot", "steam", "gamedev",
         "roguelike", "rpg", "游戏",
     ],
+    "web": [
+        "frontend", "front-end", "web app", "webapp", "react", "vue",
+        "css", "html", "browser extension", "前端", "网页",
+    ],
+    "security": [
+        "security", "cybersecurity", "vulnerability", "encryption",
+        "pentest", "penetration testing", "hacking", "red team",
+        "red-team", "安全", "漏洞", "加密",
+    ],
+    "data": [
+        "dataset", "database", "data pipeline", "etl", "analytics",
+        "data engineering", "数据集", "数据库", "数据分析",
+    ],
+    "devops": [
+        "devops", "kubernetes", "docker", "ci/cd", "infrastructure",
+        "deployment", "运维", "部署",
+    ],
     "tool": [
         "cli", "tool", "sdk", "framework", "library", "plugin",
         "extension", "utility", "devtools", "工具",
@@ -50,8 +71,9 @@ CATEGORY_KEYWORDS: dict[str, list[str]] = {
 }
 
 CATEGORY_ZH = {
-    "ai": "AI", "finance": "金融", "game": "游戏",
-    "tool": "工具", "other": "其他",
+    "resource": "资源清单", "ai": "AI", "finance": "金融", "game": "游戏",
+    "web": "前端/Web", "security": "安全", "data": "数据",
+    "devops": "运维/部署", "tool": "工具", "other": "其他",
 }
 
 
@@ -62,7 +84,12 @@ def classify(name: str = "", description: str = "",
         [name or "", description or ""] + list(topics or [])
     ).lower()
     tags: list[str] = []
+    if (name or "").lower() == "awesome" or \
+            {t.lower() for t in (topics or [])} & {"awesome", "awesome-list"}:
+        tags.append("resource")
     for cat, keywords in CATEGORY_KEYWORDS.items():
+        if cat in tags:
+            continue
         for kw in keywords:
             if kw.isascii() and " " not in kw:
                 # 英文单词用词边界，避免 "ai" 误伤 "available"
@@ -177,6 +204,172 @@ def clean_readme(text: str, limit: int = README_LIMIT) -> str:
 
 
 
+# ---------------------------------------------------------- README 要点提取
+
+_AD_PATTERNS = [
+    r"check out my\b", r"\bsupercharge\b", r"\bsponsors?\b",
+    r"supported by (the community|our|these|generous)",
+    r"special thanks", r"thanks to (our|the|all) (sponsors|backers|supporters)",
+    r"follow (me|us) on", r"on twitter\b", r"twitter\s*[:@]",
+    r"subscribe to (my|our|the newsletter)", r"subscribe.*\brss\b",
+    r"my (macos |ios |other )?apps?\b", r"buy me a coffee",
+    r"\bdonat(e|ion)\b", r"\bpatreon\b", r"opencollective",
+    r"shields\.io", r"product ?hunt", r"star history",
+    r"contributors?\b.*\b(thanks|graph)", r"made with love",
+    r"join (our|the) (discord|community|slack)",
+    r"赞助", r"打赏", r"关注我",
+]
+_AD_RE = re.compile("|".join(_AD_PATTERNS), re.I)
+_SKIP_HEADING_RE = re.compile(
+    r"sponsors?|backers?|^support$|support (me|us|the project)|donat|license|contributing|"
+    r"code of conduct|acknowledg|thanks|social|follow|"
+    r"赞助|致谢|许可证|贡献指南", re.I)
+_PRIORITY_HEADING_RE = re.compile(
+    r"contents|features?|install|usage|getting started|quick ?start|"
+    r"documentation|overview|introduction|what is|how to|examples?|"
+    r"configuration|requirements?|components?|architecture|"
+    r"目录|功能|安装|使用|快速开始|文档|简介|示例|配置", re.I)
+_INSTALL_CMD_RE = re.compile(
+    r"^\s*(pip3?|npm|yarn|pnpm|brew|cargo|git clone|docker|"
+    r"python3?|go install|gem install|apt|npx|uv|poetry)\b", re.M)
+
+
+def _split_blocks(text: str) -> list[dict]:
+    """把清洗后的 README 切成块，记录所属标题与是否代码块。"""
+    blocks: list[dict] = []
+    heading = ""
+    buf: list[str] = []
+    in_fence = False
+
+    def flush():
+        nonlocal buf
+        body = "\n".join(buf).strip()
+        if body:
+            blocks.append({"text": body, "heading": heading,
+                           "code": body.startswith("```")})
+        buf = []
+
+    for line in text.splitlines():
+        if line.strip().startswith("```"):
+            buf.append(line)
+            if in_fence:
+                in_fence = False
+                flush()
+            else:
+                in_fence = True
+            continue
+        if in_fence:
+            buf.append(line)
+            continue
+        if re.match(r"^#{1,6}\s", line):
+            flush()
+            heading = re.sub(r"^#{1,6}\s*", "", line).strip()
+            blocks.append({"text": line.strip(), "heading": heading,
+                           "code": False, "is_heading": True})
+            continue
+        if not line.strip():
+            flush()
+            continue
+        buf.append(line)
+    flush()
+    return blocks
+
+
+def _cap_block(text: str, limit: int) -> str:
+    """按行/句完整性截断单个块，不截在半行半句。"""
+    if len(text) <= limit:
+        return text
+    lines, total = [], 0
+    for line in text.splitlines():
+        if total + len(line) + 1 > limit and lines:
+            break
+        lines.append(line)
+        total += len(line) + 1
+    if len(lines) == 1 and len(lines[0]) > limit:
+        cut = lines[0][:limit]
+        m = max(cut.rfind(". "), cut.rfind("。"), cut.rfind("; "))
+        lines = [cut[: m + 1] if m > limit // 2 else cut.rstrip()]
+    suffix = "\n…（其余见原仓库）"
+    return "\n".join(lines).rstrip()[: max(0, limit - len(suffix))] \
+        .rstrip() + suffix
+
+
+def extract_readme_excerpt(readme: str, limit: int = 1500) -> str:
+    """提取 README 要点：滤广告/赞助/社交，优先目录/功能/安装。"""
+    if not readme.strip():
+        return ""
+    scored: list[tuple[int, int, str]] = []
+    for idx, block in enumerate(_split_blocks(readme)):
+        text, heading = block["text"], block["heading"]
+        if _SKIP_HEADING_RE.search(heading) and not block.get("is_heading"):
+            continue
+        if block.get("is_heading"):
+            if _SKIP_HEADING_RE.search(heading):
+                continue
+            score = 45 if _PRIORITY_HEADING_RE.search(heading) else 5
+            if idx == 0:
+                score = 2  # 仓库大标题信息量低
+            scored.append((score, idx, text))
+            continue
+        if _AD_RE.search(text):
+            # 广告块整段跳过；但含安装命令的块不误杀
+            if not _INSTALL_CMD_RE.search(text):
+                continue
+        score = 10
+        if _PRIORITY_HEADING_RE.search(heading):
+            score += 35
+        if block["code"]:
+            score += 45 if _INSTALL_CMD_RE.search(text) else 25
+        elif _INSTALL_CMD_RE.search(text):
+            score += 40
+        lines = text.splitlines()
+        list_lines = sum(1 for ln in lines
+                         if re.match(r"^\s*[-*+] ", ln))
+        if list_lines >= 3:
+            score += 25
+            if re.search(r"contents|目录", heading, re.I):
+                score += 20
+        if re.search(r"\b(features?|install|usage|supports?|"
+                     r"provides?|includes?)\b", text, re.I):
+            score += 10
+        if idx <= 3:
+            score += 8  # 开头简介段
+        if len(text) > 900:
+            score -= 10
+        # 纯导航/链接残留（多行极短且无实质内容）降权
+        if len(lines) >= 3 and all(len(ln) < 25 for ln in lines) \
+                and list_lines == 0:
+            score -= 25
+        scored.append((score, idx, _cap_block(text, 900)))
+    if not scored:
+        return ""
+    # 按分数选块装满预算，再恢复原文顺序
+    picked: list[tuple[int, str]] = []
+    total = 0
+    for score, idx, text in sorted(scored, key=lambda x: -x[0]):
+        if score <= 0:
+            continue
+        room = limit - total
+        if room <= 80:
+            break
+        chunk = _cap_block(text, room)
+        picked.append((idx, chunk))
+        total += len(chunk) + 2
+    if not picked:
+        best = max(scored, key=lambda x: x[0])
+        return _cap_block(best[2], limit)
+    ordered = [t for _, t in sorted(picked)]
+    # 去掉孤儿标题（后面没有内容块的标题）
+    cleaned = []
+    for i, t in enumerate(ordered):
+        if t.lstrip().startswith("#") and (
+                i + 1 >= len(ordered)
+                or ordered[i + 1].lstrip().startswith("#")):
+            continue
+        cleaned.append(t)
+    return "\n\n".join(cleaned)
+
+
 # ---------------------------------------------------------------- 翻译（独立模式）
 
 PROTECTED_TERMS = [
@@ -189,6 +382,65 @@ PROTECTED_TERMS = [
 ]
 _translate_cache: dict[str, str] = {}
 
+# 术语词典：翻译前预替换为中文并占位保护，避免机翻生硬/误译。
+# (英文词组, 中文) 按长度降序匹配，大小写不敏感、词边界。
+TERM_ZH: list[tuple[str, str]] = [
+    ("awesome lists", "精选清单"), ("awesome list", "精选清单"),
+    ("command-line interface", "命令行界面"),
+    ("command line interface", "命令行界面"),
+    ("command-line", "命令行"), ("command line", "命令行"),
+    ("open-source", "开源"), ("open source", "开源"),
+    ("getting started", "快速开始"), ("quick start", "快速开始"),
+    ("pull requests", "拉取请求"), ("pull request", "拉取请求"),
+    ("machine learning", "机器学习"), ("deep learning", "深度学习"),
+    ("large language model", "大语言模型"),
+    ("developer tools", "开发工具"), ("package manager", "包管理器"),
+    ("cross-platform", "跨平台"), ("self-hosted", "自托管"),
+    ("real-time", "实时"), ("lightweight", "轻量"),
+    ("repositories", "仓库"), ("repository", "仓库"),
+    ("frameworks", "框架"), ("framework", "框架"),
+    ("libraries", "库"), ("library", "库"),
+    ("documentation", "文档"), ("installation", "安装"),
+    ("configuration", "配置"), ("dependencies", "依赖"),
+    ("dependency", "依赖"), ("deployment", "部署"),
+    ("plugins", "插件"), ("plugin", "插件"),
+    ("features", "功能特性"), ("feature", "功能"),
+    ("curated list", "精选清单"), ("curated", "精选"),
+    ("tutorial", "教程"), ("examples", "示例"), ("example", "示例"),
+    ("contributors", "贡献者"), ("contributor", "贡献者"),
+    ("maintainers", "维护者"), ("maintainer", "维护者"),
+    ("license", "许可证"),
+    ("ai agents", "AI 智能体"), ("ai agent", "AI 智能体"),
+    ("computer-use agents", "计算机操作智能体"),
+    ("computer-use agent", "计算机操作智能体"),
+    ("computer use agent", "计算机操作智能体"),
+    ("coding agents", "编码智能体"), ("coding agent", "编码智能体"),
+    ("autonomous agents", "自主智能体"),
+    ("autonomous agent", "自主智能体"),
+]
+
+# 翻译后机翻腔修正
+_POST_FIX: list[tuple[str, str]] = [
+    (r"精彩列表|很棒的清单|真棒的列表|了不起的清单|很棒的列表", "精选清单"),
+    (r"拉取请求暂时被?禁用", "暂时不接受拉取请求"),
+    (r"精选清单关于([^\s，。；\[]+)", r"关于\1的精选清单"),
+    (r"存储库", "仓库"),
+    (r"命令行界面界面", "命令行界面"),
+    (r"开源源码", "开源"),
+    (r"集装箱", "容器"),
+]
+
+
+def _fix_translation(text: str) -> str:
+    # 先去中文之间/中文标点前的多余空格，再做机翻腔修正
+    text = re.sub(r"(?<=[\u4e00-\u9fff])[ \t]+(?=[\u4e00-\u9fff])",
+                  "", text)
+    text = re.sub(r"[ \t]+(?=[，。；：！？、）])", "", text)
+    text = re.sub(r"(?<=[（])[ \t]+", "", text)
+    for pat, repl in _POST_FIX:
+        text = re.sub(pat, repl, text)
+    return text.strip()
+
 
 def _is_mostly_chinese(text: str) -> bool:
     cjk = sum(1 for ch in text if "\u4e00" <= ch <= "\u9fff")
@@ -198,8 +450,10 @@ def _is_mostly_chinese(text: str) -> bool:
 
 def _protect_terms(text: str) -> tuple[str, dict[str, str]]:
     mapping: dict[str, str] = {}
-    # 代码块、行内代码、URL
-    for pat in (r"```.*?```", r"`[^`]+`", r"https?://\S+"):
+    # 代码块、行内代码、URL、安装命令整行（保留原文不翻译）
+    for pat in (r"```.*?```", r"`[^`]+`", r"https?://\S+",
+                r"(?m)^\s*(?:pip3?|npm|yarn|pnpm|brew|cargo|git clone|"
+                r"docker|go install|gem install|npx|uv|poetry)\b[^\n]*"):
         def repl(m):
             key = f"ZXQ{len(mapping)}QXZ"
             mapping[key] = m.group(0)
@@ -212,6 +466,20 @@ def _protect_terms(text: str) -> tuple[str, dict[str, str]]:
             return key
         text = re.sub(rf"(?<![A-Za-z0-9]){re.escape(term)}(?![A-Za-z0-9])",
                       repl2, text)
+    # 术语词典预替换为中文，占位保护不被翻译通道改写
+    for en, zh in sorted(TERM_ZH, key=lambda x: -len(x[0])):
+        def repl3(m, zh=zh):
+            key = f"ZXQ{len(mapping)}QXZ"
+            mapping[key] = zh
+            return key
+        text = re.sub(rf"(?<![A-Za-z0-9]){re.escape(en)}(?![A-Za-z0-9])",
+                      repl3, text, flags=re.I)
+    # 独立成行的 Contents 标题 -> 目录
+    def repl4(m):
+        key = f"ZXQ{len(mapping)}QXZ"
+        mapping[key] = m.group(1) + "目录"
+        return key
+    text = re.sub(r"(?mi)^(#{1,6}\s*)contents\s*$", repl4, text)
     return text, mapping
 
 
@@ -278,7 +546,8 @@ def translate_zh(text: str) -> tuple[str, bool]:
             return text, False
         out_parts.append(translated)
     try:
-        result = _restore_terms("".join(out_parts), mapping)
+        result = _fix_translation(
+            _restore_terms("".join(out_parts), mapping))
     except Exception:
         return text, False
     _translate_cache[text] = result
@@ -297,12 +566,57 @@ LICENSE_ZH = [
 ]
 
 AUDIENCE_ZH = {
+    "resource": "想找某领域精选资源清单、快速摸清生态的人",
     "ai": "做 AI 应用、智能体或想跟进大模型工具的人",
     "finance": "做量化、交易或关注金融数据的人",
     "game": "游戏开发者或想做游戏的人",
+    "web": "做前端/Web 开发、找现成组件或框架的人",
+    "security": "做安全研究、渗透测试或关心系统安全的人",
+    "data": "做数据分析、数据工程或找数据集的人",
+    "devops": "做运维/部署、想自动化基础设施的人",
     "tool": "想提高开发效率、找现成工具的开发者",
     "other": "对该领域感兴趣、想找现成方案的人",
 }
+
+_TOPIC_AUDIENCE = [
+    (("awesome-list", "awesome", "curated-list"),
+     "想按分类找精选资源、不用自己逐个搜的人"),
+    (("llm", "large-language-model", "gpt", "chatgpt"),
+     "做大模型应用、想找现成 LLM 工具链的人"),
+    (("agent", "agents", "ai-agent", "mcp"),
+     "做 AI 智能体、想让模型自己干活的人"),
+    (("rag", "embedding", "vector-database"),
+     "做检索增强（RAG）/知识库问答的人"),
+    (("cli", "command-line"),
+     "习惯命令行、想把重复操作自动化的开发者"),
+    (("game-development", "gamedev", "unity", "unreal", "godot"),
+     "独立游戏开发者或想入门做游戏的人"),
+    (("quant", "trading", "crypto", "bitcoin"),
+     "做量化策略/加密交易、需要数据和回测工具的人"),
+    (("security", "pentesting", "vulnerability"),
+     "安全研究者或想自查系统漏洞的人"),
+    (("dataset", "data-science", "machine-learning"),
+     "做数据科学/机器学习、找数据和模型的人"),
+]
+
+
+def audience_text(meta: dict, tags: list[str]) -> str:
+    """结合分类 + topics + 语言生成具体适合人群。"""
+    topics = {t.lower() for t in (meta.get("topics") or [])}
+    parts: list[str] = []
+    for keys, text in _TOPIC_AUDIENCE:
+        if topics & set(keys) and text not in parts:
+            parts.append(text)
+    for tag in tags:
+        if parts and tag == "resource":
+            continue  # topics 已给出更具体的资源清单人群，避免重复
+        text = AUDIENCE_ZH.get(tag, "")
+        if text and text not in parts and len(parts) < 3:
+            parts.append(text)
+    lang = meta.get("language")
+    if lang and "resource" not in tags:
+        parts.append(f"熟悉 {lang}、想直接接入自己项目的人")
+    return "；".join(parts[:4]) + "。"
 
 
 def analyze_meta(meta: dict, tags: list[str],
@@ -377,10 +691,8 @@ def format_report(meta: dict, readme: str) -> str:
         lines.append(zh if ok else desc + "（翻译失败，显示原文）")
     else:
         lines.append("（作者未填写简介，看下面 README 要点）")
-    # README 要点：取前段非标题文本翻译
-    paras = [p.strip() for p in readme.split("\n\n")
-             if p.strip() and not p.strip().startswith("#")]
-    excerpt = "\n\n".join(paras)[:1500]
+    # README 要点：滤广告、优先目录/功能/安装，结构化提取后翻译
+    excerpt = extract_readme_excerpt(readme, limit=1500)
     lines += ["", "## README 要点", ""]
     if excerpt:
         zh, ok = translate_zh(excerpt)
@@ -389,8 +701,7 @@ def format_report(meta: dict, readme: str) -> str:
         lines.append("（未抓到 README）")
     lines += ["", "## 值不值得用", ""]
     lines += [f"- {x}" for x in analyze_meta(meta, tags)]
-    lines += ["", "## 适合谁", "",
-              "、".join(AUDIENCE_ZH[t] for t in tags) + "。", "",
+    lines += ["", "## 适合谁", "", audience_text(meta, tags), "",
               "（独立模式：免费翻译通道 + 规则分析生成；"
               "加 --ai 可用 DeepSeek 生成更深入解读）"]
     return "\n".join(lines)
@@ -431,8 +742,9 @@ def format_explain(meta: dict, readme: str) -> str:
     lines = [f"# {full} · 解读素材", "", "| 项 | 值 |", "|---|---|"]
     lines += [f"| {k} | {v} |" for k, v in rows]
     lines += ["", "## 英文简介", "", desc, "",
-              "## README 要点（原文摘录）", "",
-              readme or "（未抓到 README）", "", AI_INSTRUCTION]
+              "## README 要点（原文摘录，已滤广告）", "",
+              extract_readme_excerpt(readme, limit=4000)
+              or "（未抓到 README）", "", AI_INSTRUCTION]
     return "\n".join(lines)
 
 
@@ -639,7 +951,8 @@ def build_parser() -> argparse.ArgumentParser:
                     default="daily")
     pt.add_argument("--lang", help="按编程语言过滤，如 python")
     pt.add_argument("--filter",
-                    help="按分类过滤，逗号分隔：ai,finance,game,tool")
+                    help="按分类过滤，逗号分隔：resource,ai,finance,"
+                         "game,web,security,data,devops,tool")
     pt.add_argument("--limit", type=int, default=0, help="最多显示条数")
     pt.add_argument("--no-translate", action="store_true",
                     help="简介不翻译，显示英文原文")
