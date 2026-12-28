@@ -138,3 +138,74 @@ class TestExplain(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ---- 独立模式：翻译 + 规则分析 ----
+from datetime import datetime, timezone, timedelta  # noqa: E402
+
+
+def _meta(stars=20000, days=2, spdx="MIT", archived=False):
+    dt = datetime.now(timezone.utc) - timedelta(days=days)
+    return {"full_name": "a/b", "description": "A tool", "topics": [],
+            "stargazers_count": stars, "forks_count": 100,
+            "language": "Python",
+            "license": {"spdx_id": spdx} if spdx else None,
+            "updated_at": dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "html_url": "https://github.com/a/b", "archived": archived}
+
+
+class TestStandalone(unittest.TestCase):
+    def test_is_mostly_chinese(self):
+        self.assertTrue(ghzh._is_mostly_chinese("这是一个中文项目介绍"))
+        self.assertFalse(ghzh._is_mostly_chinese("A fast CLI tool"))
+
+    def test_protect_restore_terms(self):
+        text, mapping = ghzh._protect_terms(
+            "Use GitHub API with `code` and https://x.com/a")
+        self.assertNotIn("GitHub", text)
+        restored = ghzh._restore_terms(text, mapping)
+        self.assertIn("GitHub", restored)
+        self.assertIn("`code`", restored)
+
+    def test_translate_mock(self):
+        ghzh._translate_cache.clear()
+        with patch.object(ghzh, "_translate_google",
+                          lambda t: "译文:" + t):
+            out, ok = ghzh.translate_zh("Hello world tool")
+        self.assertTrue(ok)
+        self.assertTrue(out.startswith("译文:"))
+
+    def test_translate_fallback(self):
+        def boom(t):
+            raise Exception("down")
+        ghzh._translate_cache.clear()
+        with patch.object(ghzh, "_translate_google", boom), \
+                patch.object(ghzh, "_translate_mymemory", boom):
+            out, ok = ghzh.translate_zh("Hello world xyz")
+        self.assertFalse(ok)
+        self.assertEqual(out, "Hello world xyz")
+
+    def test_translate_chinese_passthrough(self):
+        out, ok = ghzh.translate_zh("中文简介")
+        self.assertTrue(ok)
+        self.assertEqual(out, "中文简介")
+
+    def test_analyze_levels(self):
+        cases = [
+            (_meta(), "成熟热门"), (_meta(stars=60000), "现象级"),
+            (_meta(stars=5), "早期"), (_meta(days=800), "可能停滞"),
+            (_meta(spdx="Apache-2.0"), "可商用"),
+            (_meta(spdx="GPL-3.0"), "传染性"),
+            (_meta(spdx=""), "未声明"),
+            (_meta(archived=True), "归档"),
+        ]
+        for meta, kw in cases:
+            self.assertTrue(
+                any(kw in x for x in ghzh.analyze_meta(meta, ["tool"])), kw)
+
+    def test_format_report_structure(self):
+        ghzh._translate_cache.clear()
+        with patch.object(ghzh, "_translate_google", lambda t: "中文译文"):
+            report = ghzh.format_report(_meta(), "Some readme paragraph.")
+        for sec in ("干什么的", "README 要点", "值不值得用", "适合谁"):
+            self.assertIn(sec, report)
