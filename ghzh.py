@@ -27,7 +27,9 @@ import urllib.request
 from datetime import datetime, timezone
 from html.parser import HTMLParser
 
-USER_AGENT = "gh-zh/0.1 (+https://github.com) python-urllib"
+__version__ = "0.1.0"
+
+USER_AGENT = f"gh-zh/{__version__} (+https://github.com) python-urllib"
 TIMEOUT = 15
 README_LIMIT = 6000
 
@@ -1637,6 +1639,8 @@ def cmd_deploy_plan(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="ghzh", description="GitHub 项目中文解读（零依赖）")
+    p.add_argument("--version", action="version",
+                   version=f"gh-zh {__version__}")
     sub = p.add_subparsers(dest="command", required=True)
 
     pe = sub.add_parser("explain", help="抓单个仓库的解读素材")

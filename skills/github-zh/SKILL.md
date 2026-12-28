@@ -5,6 +5,8 @@ description: GitHub 项目中文解读、主动检索与一键部署。用户贴
 
 # github-zh — GitHub 项目中文解读
 
+适用 gh-zh 0.1.0（`python3 ghzh.py --version` 可查）。
+
 目标用户看不懂英文 README，刷 Trending 不知道哪个值得点。你的任务是当中文筛选层 + 解读层。
 
 ## 单项目解读

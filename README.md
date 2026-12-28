@@ -1,5 +1,10 @@
 # gh-zh · 给 AI 用的 GitHub 中文工具
 
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue.svg)](https://www.python.org/)
+[![零依赖](https://img.shields.io/badge/dependencies-zero-brightgreen.svg)](#为什么用它)
+[![版本](https://img.shields.io/badge/version-0.1.0-orange.svg)](CHANGELOG.md)
+
 中文开发者用 GitHub 的全流程烦恼：想找工具不知道搜什么、英文项目看不懂、趋势榜不知道挑哪个、找到项目不会部署。gh-zh 一次打通——**说需求找项目 → 看懂 → 一句话部署到本地**，专为 AI 助手设计，也可独立使用。从发现到部署，全流程中文。
 
 ## 四大功能
@@ -29,13 +34,25 @@
 
 ---
 
-## 快速开始
+## 安装
 
-只需要 Python 3.9+，不用安装任何第三方包。
+只需要 Python 3.9+，不用安装任何第三方包。两种用法任选：
+
+**场景一：命令行直用**（自己敲命令）
 
 ```bash
 git clone https://github.com/Sakura37557/gh-zh.git
 cd gh-zh
+python3 ghzh.py --help
+```
+
+**场景二：装成 AI 技能**（说话就行，推荐）
+
+把 `skills/github-zh/SKILL.md` 放进你的 AI 助手技能目录（如 Muse 的 `~/workspace/custom-skills/github-zh/`、Claude Code 的 `~/.claude/skills/github-zh/`），并把技能文件里的 `<仓库路径>` 换成本仓库的实际路径。之后贴 GitHub 链接、说「帮我找 XX 工具」、说「部署到本地」，AI 会自动调用本工具。详见下方「作为 Muse 技能使用」。
+
+## 快速开始
+
+```bash
 
 # 解读单个项目（owner/repo 或链接都行）
 python3 ghzh.py explain anthropics/skills
@@ -59,18 +76,34 @@ python3 ghzh.py deploy-plan immich-app/immich   # 部署计划：命令/端口/�
 
 ## 演示输出
 
+按需求找工具（真实输出，2026-12-29）：
+
+```text
+$ python3 ghzh.py search "自托管相册" --limit 3
+# 搜索「自托管相册」的候选项目
+
+英文关键词：self-hosted photo album
+
+1. [immich-app/immich] — ★ 124,617 · TypeScript · AGPL-3.0 · 更新 2026-12-28 · 工具
+   高性能自托管照片和视频管理解决方案。
+2. [photoprism/photoprism] — ★ 40,586 · Go · 更新 2026-12-28 · AI
+   AI-动力照片 App 🌈💎✨
+3. [LibrePhotos/librephotos] — ★ 8,260 · TypeScript · MIT · 更新 2026-12-28 · 其他
+   自托管开源照片管理服务。
+```
+
 趋势榜按兴趣过滤（真实输出，2026-12-29）：
 
 ```text
 $ python3 ghzh.py trending --filter ai,game --limit 3
 # GitHub Trending 今日榜
 
-1. [0x0funky/agent-sprite-forge] — ★ 10,371 · 1,490 stars today · Python · AI/游戏
+1. [0x0funky/agent-sprite-forge] — ★ 10,413 · 1,490 stars today · Python · AI/游戏
    代理技能可将请求转化为 2D 游戏艺术：角色、动作、地图，现在您可以在浏览器中玩整个游戏。
-2. [Thysrael/Horizon] — ★ 22,373 · 1,851 stars today · Python · AI
+2. [Thysrael/Horizon] — ★ 22,397 · 1,851 stars today · Python · AI
    📡您的个人AI新闻雷达。噪音更少，信号更多。
-3. [thisnick/agent-wechat] — ★ 3,294 · 873 stars today · Rust · AI/工具
-   开源微信桌面替代客户端、CLI、API 和 AI 代理
+3. [thisnick/agent-wechat] — ★ 3,317 · 873 stars today · Rust · AI/工具
+   开源桌面版微信客户端替代方案，CLI、API 和 AI 代理
 ```
 
 单项目解读直接输出中文报告：元数据表 + 中文简介 + README 要点（中文）+ 规则化判断（成熟度 / 活跃度 / 许可证可商用性）+ 适合人群。
@@ -140,6 +173,27 @@ python3 -m unittest discover -s tests -v
 ```
 
 测试全部离线（mock 网络），不用联网。
+
+## 常见问题
+
+**要 API key 吗？**
+不要。默认独立模式免注册免 key，开箱即用。可选设置 `GITHUB_TOKEN` 提高 GitHub API 限额（不设每小时 60 次）；`--ai` 增强模式才需要大模型 key（DeepSeek/OpenAI/Claude/自定义任选），没有也能用独立模式。
+
+**只有手机能用吗？**
+命令行本身跑在电脑上。手机用户的用法是把技能装给 AI 助手（Muse 等），在手机上贴链接、说需求，AI 在云端/电脑端调用本工具把中文结果发回来。网页版在路线图里。
+
+**和 GitHub 汉化插件、仓库解读类项目有什么区别？**
+汉化插件只翻界面，iOS App 里用不了；网页版解读工具要装环境、在电脑浏览器用。gh-zh 是零依赖单文件 + AI 技能形态：找工具、看懂、刷榜、一键部署四合一，中文需求直接搜，专为「跟 AI 说话」的工作流设计。
+
+**部署功能安全吗？**
+部署前先生成计划（命令原文、端口、密钥要求、风险提示）给你确认，确认后才动手；只部署你点名的项目，危险命令（curl|bash、sudo、rm -rf 等）检出拦截，密钥停下来问你本人，不 sudo、不改系统配置、默认只绑本机。最终执行与否的决定权在你。
+
+**翻译质量怎么样？**
+独立模式用免费翻译通道 + 术语保护，能看懂但偶有生硬；想要流畅深入的解读，用 AI 技能模式或 `--ai` 增强。
+
+## 参与贡献
+
+欢迎 PR：补分类关键词、中文需求词映射、术语词典，或修 bug。详见 [CONTRIBUTING.md](CONTRIBUTING.md)。改动请附测试，`python3 -m unittest discover -s tests` 全过再提交。
 
 ## 路线图
 
