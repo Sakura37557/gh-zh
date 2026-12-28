@@ -957,7 +957,10 @@ ZH_EN_KEYWORDS: list[tuple[str, str]] = [
     ("下载器", "downloader"), ("下载", "downloader"),
     ("播放器", "player"), ("阅读器", "reader"),
     ("编辑器", "editor"), ("终端", "terminal"),
-    ("浏览器", "browser"), ("插件", "plugin extension"),
+    ("浏览器", "browser"), ("网页", "web"),
+    ("苹果手机", "ios"), ("苹果平板", "ipad"), ("苹果电脑", "macos"),
+    ("安卓", "android"), ("手机", "mobile"),
+    ("插件", "plugin extension"),
     ("工具", "tool"), ("框架", "framework"), ("库", "library"),
     ("客户端", "client"), ("服务器", "server"),
     ("自动化", "automation"), ("工作流", "workflow"),
@@ -975,6 +978,63 @@ ZH_EN_KEYWORDS: list[tuple[str, str]] = [
     ("文档", "documentation"), ("演示", "presentation slides"),
     ("表格", "spreadsheet"), ("幻灯片", "slides"),
 ]
+
+
+# 平台组：label 展示名 / query 查询词 / match 匹配同义词 / zh 中文触发词
+PLATFORM_GROUPS: dict[str, dict] = {
+    "ios": {"label": "iOS", "query": "ios",
+            "match": ["ios", "iphone", "ipad", "ipados"],
+            "zh": ["苹果手机", "苹果平板"]},
+    "android": {"label": "Android", "query": "android",
+                "match": ["android"], "zh": ["安卓"]},
+    "windows": {"label": "Windows", "query": "windows",
+                "match": ["windows", "win32", "win64"], "zh": []},
+    "mac": {"label": "macOS", "query": "macos",
+            "match": ["macos", "mac", "osx"], "zh": ["苹果电脑"]},
+    "linux": {"label": "Linux", "query": "linux",
+              "match": ["linux"], "zh": []},
+    "web": {"label": "Web", "query": "web",
+            "match": ["web", "browser"], "zh": ["浏览器", "网页"]},
+    "mobile": {"label": "移动端", "query": "mobile",
+               "match": ["mobile", "ios", "android", "iphone", "ipad"],
+               "zh": ["手机"]},
+}
+_PLATFORM_TOKEN_SET = {
+    t for g in PLATFORM_GROUPS.values() for t in g["match"]
+} | {"win"}
+
+
+def detect_platforms(text: str) -> list[str]:
+    """从需求文本（中英文）识别平台组，返回平台键列表。"""
+    text = text or ""
+    lower = text.lower()
+    found: list[str] = []
+    for key, group in PLATFORM_GROUPS.items():
+        if any(zh in text for zh in group["zh"]):
+            found.append(key)
+            continue
+        terms = group["match"] + (["win"] if key == "windows" else [])
+        if any(re.search(rf"(?<![a-z0-9]){re.escape(t)}(?![a-z0-9])",
+                         lower) for t in terms):
+            found.append(key)
+    # 已明确 iOS/Android 时不再叠加泛化的 mobile
+    if "mobile" in found and ({"ios", "android"} & set(found)):
+        found.remove("mobile")
+    return found
+
+
+def _platform_match_labels(item: dict, platforms: list[str]) -> list[str]:
+    """仓库名/简介/topics 命中平台同义词则返回平台展示名列表。"""
+    haystack = " ".join([
+        item.get("full_name") or "", item.get("description") or "",
+    ] + list(item.get("topics") or [])).lower()
+    labels = []
+    for key in platforms:
+        group = PLATFORM_GROUPS[key]
+        if any(re.search(rf"(?<![a-z0-9]){re.escape(t)}(?![a-z0-9])",
+                         haystack) for t in group["match"]):
+            labels.append(group["label"])
+    return labels
 
 
 def _translate_zh_to_en(text: str) -> str | None:
@@ -1034,8 +1094,11 @@ def build_search_query(query_en: str, lang: str | None = None,
 
 
 def _fetch_search_once(query_en: str, sort: str, per_page: int,
-                       lang: str | None, min_stars: int) -> list[dict]:
+                       lang: str | None, min_stars: int,
+                       extra: str = "") -> list[dict]:
     q = build_search_query(query_en, lang, min_stars)
+    if extra:
+        q += " " + extra
     url = ("https://api.github.com/search/repositories?q="
            + urllib.parse.quote(q)
            + f"&sort={sort}&order=desc&per_page={per_page}")
@@ -1049,20 +1112,59 @@ def _fetch_search_once(query_en: str, sort: str, per_page: int,
 
 
 def fetch_search(query_en: str, sort: str = "stars", limit: int = 10,
-                 lang: str | None = None, min_stars: int = 50) -> list[dict]:
-    """搜索候选；多词查询再补一轮放宽查询（去尾词）合并去重，
-    避免 GitHub 全词 AND 把 Immich 这类不含 album 的大项目漏掉。"""
-    per_page = min(100, max(limit * 3, limit, 10))
+                 lang: str | None = None, min_stars: int = 50,
+                 platforms: list[str] | None = None) -> list[dict]:
+    """搜索候选；多词查询再补一轮放宽查询合并去重，
+    避免 GitHub 全词 AND 把 Immich 这类不含 album 的大项目漏掉。
+    平台词是硬条件：放宽时只去非平台词，并补一轮平台聚焦查询
+    （限定在仓库名/简介/topics 匹配），挖小众平台项目。"""
+    if platforms is None:
+        platforms = detect_platforms(query_en)
+    per_page = min(100, max(limit * (5 if platforms else 3), limit, 10))
     items = _fetch_search_once(query_en, sort, per_page, lang, min_stars)
     tokens = query_en.split()
-    if len(tokens) >= 3:
-        try:
-            broad = _fetch_search_once(" ".join(tokens[:-1]), sort,
-                                       per_page, lang, min_stars)
-        except FetchError:
-            broad = []
+
+    def merge(extra_items: list[dict]) -> None:
         seen = {it.get("full_name") for it in items}
-        items += [it for it in broad if it.get("full_name") not in seen]
+        for it in extra_items:
+            name = it.get("full_name")
+            if name not in seen:
+                seen.add(name)
+                items.append(it)
+
+    if len(tokens) >= 3 and not platforms:
+        # 无平台需求才放宽（去尾词）；有平台时放宽会丢核心词被泛
+        # 平台项目污染，改走下面的平台聚焦轮次
+        drop = next((i for i in range(len(tokens) - 1, -1, -1)
+                     if tokens[i].lower() not in _PLATFORM_TOKEN_SET),
+                    None)
+        if drop is not None:
+            broad_q = " ".join(tokens[:drop] + tokens[drop + 1:])
+            if broad_q != query_en:
+                try:
+                    merge(_fetch_search_once(broad_q, sort, per_page,
+                                             lang, min_stars))
+                except FetchError:
+                    pass
+    if platforms:
+        core = [t for t in tokens
+                if t.lower() not in _PLATFORM_TOKEN_SET]
+        focus_q = " ".join(core + [PLATFORM_GROUPS[p]["query"]
+                                    for p in platforms])
+        try:
+            merge(_fetch_search_once(
+                focus_q, sort, per_page, lang, min_stars,
+                extra="in:name,description,topics"))
+        except FetchError:
+            pass
+        # 核心词兜底轮：平台精确查询太严时补候选，
+        # 无平台信息的在排序时降权并标注「平台未标注」
+        if core and " ".join(core) != query_en:
+            try:
+                merge(_fetch_search_once(" ".join(core), sort, per_page,
+                                         lang, min_stars))
+            except FetchError:
+                pass
     return items
 
 
@@ -1077,8 +1179,12 @@ def _days_since(iso: str, now: datetime | None = None) -> int | None:
 
 def rank_candidates(items: list[dict], query_en: str, limit: int = 10,
                     max_age_days: int = 730,
-                    now: datetime | None = None) -> list[dict]:
-    """质量过滤 + 综合排序（星数对数 + 活跃度 + 关键词匹配）。"""
+                    now: datetime | None = None,
+                    platforms: list[str] | None = None) -> list[dict]:
+    """质量过滤 + 综合排序（星数对数 + 活跃度 + 关键词匹配）。
+    有平台需求时平台匹配优先于纯星数；无平台信息不排除但降权标注。"""
+    if platforms is None:
+        platforms = detect_platforms(query_en)
     tokens = [t.lower() for t in re.findall(r"[A-Za-z0-9]+", query_en)
               if len(t) > 1]
     out = []
@@ -1103,9 +1209,18 @@ def rank_candidates(items: list[dict], query_en: str, limit: int = 10,
                 score += 3
             elif days <= 365:
                 score += 1
-        score += len(matched) * 2
+        core_matched = [t for t in matched
+                        if t not in _PLATFORM_TOKEN_SET]
+        score += len(core_matched) * 6 + \
+            (len(matched) - len(core_matched)) * 2
+        platform_labels = _platform_match_labels(it, platforms) \
+            if platforms else []
+        if platform_labels:
+            score += 100  # 平台匹配分层优先于纯星数
         out.append({**it, "_matched": matched, "_score": score,
-                    "_days": days})
+                    "_days": days,
+                    "_platform_match": platform_labels,
+                    "_platform_requested": bool(platforms)})
     out.sort(key=lambda x: -x["_score"])
     return out[:limit] if limit > 0 else out
 
@@ -1125,12 +1240,18 @@ def format_search(items: list[dict], query: str, query_en: str,
         tags = classify(full.split("/")[-1], desc, it.get("topics"))
         tag_text = "/".join(CATEGORY_ZH.get(t, t) for t in tags)
         spdx = (it.get("license") or {}).get("spdx_id") or "未声明"
+        platform_note = ""
+        if it.get("_platform_match"):
+            platform_note = "平台匹配：" + "/".join(it["_platform_match"])
+        elif it.get("_platform_requested"):
+            platform_note = "平台未标注"
         meta = " · ".join(x for x in [
             f"★ {(it.get('stargazers_count') or 0):,}",
             it.get("language") or "",
             spdx,
             f"更新 {(it.get('updated_at') or '')[:10]}",
             tag_text,
+            platform_note,
         ] if x)
         lines.append(f"{i}. [{full}]({it.get('html_url', '')}) — {meta}")
         if desc:
@@ -1153,10 +1274,13 @@ def cmd_search(args: argparse.Namespace) -> int:
     if args.lang and not re.fullmatch(r"[A-Za-z0-9+#-]+", args.lang):
         raise ValueError(f"语言名不合法：{args.lang!r}")
     query_en = query_to_english(args.query)
+    platforms = detect_platforms(args.query + " " + query_en)
     items = fetch_search(query_en, sort=args.sort, limit=args.limit,
-                         lang=args.lang, min_stars=args.min_stars)
+                         lang=args.lang, min_stars=args.min_stars,
+                         platforms=platforms)
     ranked = rank_candidates(items, query_en, limit=args.limit,
-                             max_age_days=args.max_age_days)
+                             max_age_days=args.max_age_days,
+                             platforms=platforms)
     print(format_search(ranked, args.query, query_en,
                         translate=not args.no_translate))
     return 0

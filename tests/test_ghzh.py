@@ -370,6 +370,54 @@ class TestSearch(unittest.TestCase):
         self.assertIn("匹配：photo, album", out)
         self.assertIn("explain", out)
 
+    def test_detect_platforms(self):
+        self.assertEqual(ghzh.detect_platforms("switch emulator ios"),
+                         ["ios"])
+        self.assertIn("android", ghzh.detect_platforms("安卓模拟器"))
+        self.assertIn("ios", ghzh.detect_platforms("苹果手机工具"))
+        self.assertIn("web", ghzh.detect_platforms("浏览器插件"))
+        self.assertEqual(ghzh.detect_platforms("手机相册"), ["mobile"])
+        self.assertEqual(ghzh.detect_platforms("photo album"), [])
+
+    def test_query_chinese_platform(self):
+        self.assertIn("ios", ghzh.query_to_english("苹果手机模拟器"))
+        self.assertIn("android", ghzh.query_to_english("安卓模拟器"))
+
+    def test_broad_query_keeps_platform(self):
+        queries = []
+
+        def fake_once(q, sort, per_page, lang, min_stars, extra=""):
+            queries.append((q, extra))
+            return [{"full_name": f"a/{len(queries)}"}]
+
+        with patch.object(ghzh, "_fetch_search_once",
+                          side_effect=fake_once):
+            ghzh.fetch_search("emulator switch ios", limit=8)
+        # 精确轮+平台聚焦轮都保留 ios；核心词兜底轮不带平台词
+        self.assertTrue(all("ios" in q.split() for q, _ in queries[:2]),
+                        queries)
+        self.assertTrue(any("in:name" in extra for _, extra in queries))
+        self.assertEqual(queries[-1][0], "emulator switch")
+
+    def test_platform_match_ranks_first(self):
+        from datetime import datetime, timezone
+        now = datetime(2026, 12, 29, tzinfo=timezone.utc)
+        items = [
+            self._item("a/big-desktop", 50000, "2026-12-20T00:00:00Z",
+                       desc="Nintendo Switch emulator for Windows"),
+            self._item("b/small-ios", 100, "2026-12-20T00:00:00Z",
+                       desc="Nintendo Switch emulator for iOS"),
+        ]
+        ranked = ghzh.rank_candidates(items, "emulator switch ios",
+                                      limit=10, now=now)
+        self.assertEqual(ranked[0]["full_name"], "b/small-ios")
+        self.assertEqual(ranked[0]["_platform_match"], ["iOS"])
+        self.assertEqual(ranked[1]["_platform_match"], [])
+        out = ghzh.format_search(ranked, "switch模拟器 ios",
+                                 "emulator switch ios", translate=False)
+        self.assertIn("平台匹配：iOS", out)
+        self.assertIn("平台未标注", out)
+
     def test_fetch_search_mock(self):
         payload = json.dumps({"items": [{"full_name": "a/b"}]}).encode()
         with patch.object(ghzh, "http_get", return_value=payload) as m:
