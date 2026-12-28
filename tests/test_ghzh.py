@@ -495,3 +495,121 @@ class TestDeployPlan(unittest.TestCase):
         with patch.object(ghzh, "http_get", return_value=payload):
             self.assertEqual(ghzh.fetch_repo_tree("a", "b"),
                              ["docker-compose.yml"])
+
+
+# ---- --ai 多供应商 ----
+class _FakeResp:
+    def __init__(self, payload):
+        self._b = json.dumps(payload).encode()
+    def read(self):
+        return self._b
+    def __enter__(self):
+        return self
+    def __exit__(self, *a):
+        return False
+
+
+class TestAiProviders(unittest.TestCase):
+    OPENAI_OK = {"choices": [{"message": {"content": "解读结果"}}]}
+    CLAUDE_OK = {"content": [{"type": "text", "text": "解读"},
+                             {"type": "text", "text": "结果"}]}
+
+    def _call(self, env, payload, provider=None, model=None):
+        seen = {}
+        def fake_urlopen(req, timeout=0):
+            seen["url"] = req.full_url
+            seen["headers"] = {k.lower(): v for k, v in req.header_items()}
+            seen["body"] = json.loads(req.data.decode())
+            return _FakeResp(payload)
+        with patch.dict(os.environ, env, clear=True), \
+                patch.object(ghzh.urllib.request, "urlopen", fake_urlopen):
+            out = ghzh.ai_explain("素材", provider=provider, model=model)
+        return out, seen
+
+    def test_autodetect_single_key(self):
+        cfg = ghzh.resolve_ai_config(env={"OPENAI_API_KEY": "k"})
+        self.assertEqual(cfg["name"], "openai")
+        self.assertTrue(cfg["url"].endswith("/v1/chat/completions"))
+
+    def test_autodetect_priority_deepseek(self):
+        cfg = ghzh.resolve_ai_config(
+            env={"OPENAI_API_KEY": "k", "DEEPSEEK_API_KEY": "k2"})
+        self.assertEqual(cfg["name"], "deepseek")
+
+    def test_no_key_error(self):
+        with self.assertRaises(ghzh.FetchError):
+            ghzh.resolve_ai_config(env={})
+
+    def test_openai_format(self):
+        out, seen = self._call({"OPENAI_API_KEY": "sk-x"}, self.OPENAI_OK)
+        self.assertEqual(out, "解读结果")
+        self.assertEqual(seen["headers"]["authorization"], "Bearer sk-x")
+        self.assertEqual(seen["body"]["messages"][0]["role"], "system")
+
+    def test_claude_format(self):
+        out, seen = self._call({"ANTHROPIC_API_KEY": "sk-ant"},
+                               self.CLAUDE_OK, provider="claude")
+        self.assertEqual(out, "解读结果")
+        self.assertTrue(seen["url"].endswith("/v1/messages"))
+        self.assertEqual(seen["headers"]["x-api-key"], "sk-ant")
+        self.assertIn("anthropic-version", seen["headers"])
+        self.assertIn("system", seen["body"])
+        self.assertEqual(seen["body"]["max_tokens"], 4096)
+
+    def test_anthropic_alias(self):
+        cfg = ghzh.resolve_ai_config("anthropic",
+                                     env={"ANTHROPIC_API_KEY": "k"})
+        self.assertEqual(cfg["name"], "claude")
+
+    def test_custom_endpoint(self):
+        env = {"GHZH_AI_PROVIDER": "custom",
+               "GHZH_AI_BASE_URL": "http://localhost:11434/v1",
+               "GHZH_AI_MODEL": "qwen2.5"}
+        out, seen = self._call(env, self.OPENAI_OK)
+        self.assertEqual(out, "解读结果")
+        self.assertEqual(seen["url"],
+                         "http://localhost:11434/v1/chat/completions")
+        self.assertNotIn("authorization", seen["headers"])  # 本地免 key
+        self.assertEqual(seen["body"]["model"], "qwen2.5")
+
+    def test_custom_missing_model_or_base(self):
+        with self.assertRaises(ghzh.FetchError):
+            ghzh.resolve_ai_config("custom", env={
+                "GHZH_AI_BASE_URL": "https://x.example/v1"})
+        with self.assertRaises(ghzh.FetchError):
+            ghzh.resolve_ai_config("custom", env={"GHZH_AI_MODEL": "m"})
+
+    def test_cli_override_model(self):
+        out, seen = self._call({"DEEPSEEK_API_KEY": "k"}, self.OPENAI_OK,
+                               provider="deepseek", model="deepseek-reasoner")
+        self.assertEqual(seen["body"]["model"], "deepseek-reasoner")
+
+    def test_unknown_provider(self):
+        with self.assertRaises(ghzh.FetchError):
+            ghzh.resolve_ai_config("foo", env={"OPENAI_API_KEY": "k"})
+
+    def test_http_error_no_key_leak(self):
+        import urllib.error
+        def boom(req, timeout=0):
+            raise urllib.error.HTTPError(req.full_url, 401, "x", {}, None)
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "sk-secret"},
+                        clear=True), \
+                patch.object(ghzh.urllib.request, "urlopen", boom):
+            with self.assertRaises(ghzh.FetchError) as cm:
+                ghzh.ai_explain("素材")
+        self.assertNotIn("sk-secret", str(cm.exception))
+
+
+class TestAiReviewFixes(unittest.TestCase):
+    def test_null_content_falls_back(self):
+        payload = {"choices": [{"message": {"content": None}}]}
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "k"}, clear=True), \
+                patch.object(ghzh.urllib.request, "urlopen",
+                             lambda req, timeout=0: _FakeResp(payload)):
+            with self.assertRaises(ghzh.FetchError):
+                ghzh.ai_explain("素材")
+
+    def test_unknown_provider_no_echo(self):
+        with self.assertRaises(ghzh.FetchError) as cm:
+            ghzh.resolve_ai_config(env={"GHZH_AI_PROVIDER": "sk-secretkey"})
+        self.assertNotIn("sk-secretkey", str(cm.exception))

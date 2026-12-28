@@ -74,3 +74,7 @@ python3 <仓库路径>/ghzh.py search "ai video generation" --limit 10 --lang py
 - 脚本零依赖，仅标准库；网络失败时如实报告，不要编造项目信息。
 - 星数等数字以脚本抓取为准，注明数据日期。
 - 用户没明确说部署，就不要主动安装或运行项目代码，只做解读。
+
+## AI 增强模式（--ai，多供应商）
+
+`explain --ai` 可直连大模型生成解读，供应商任选：DeepSeek（`DEEPSEEK_API_KEY`）、OpenAI（`OPENAI_API_KEY`）、Claude（`ANTHROPIC_API_KEY`）、自定义 OpenAI 兼容接口（`GHZH_AI_PROVIDER=custom` + `GHZH_AI_BASE_URL` + `GHZH_AI_MODEL`，如 Kimi/通义/本地 Ollama）。只设一个 key 时自动识别；`--ai-provider/--ai-model` 可临时覆盖。无 key 或调用失败自动回退独立模式。key 只走环境变量，绝不硬编码或打印。

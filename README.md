@@ -8,7 +8,7 @@
 说出需求就能批量找：「自托管相册」「量化回测」，中文自动转英文关键词，GitHub 官方 API 实时搜索，自动过滤归档 / 低星 / 停更项目，按星数 + 活跃度综合排序，候选列表带中文简介。
 
 📖 **看懂项目 `explain`**
-贴仓库链接，抓取元数据 + README 并清洗广告噪音，输出结构化素材供 AI 解读：干什么的、解决什么问题、怎么装、值不值得用、适合谁。无 AI 时独立模式直接生成中文报告（免费翻译 + 规则判断），配 DeepSeek key 可增强。
+贴仓库链接，抓取元数据 + README 并清洗广告噪音，输出结构化素材供 AI 解读：干什么的、解决什么问题、怎么装、值不值得用、适合谁。无 AI 时独立模式直接生成中文报告（免费翻译 + 规则判断），配大模型 key 可增强（DeepSeek/OpenAI/Claude/自定义接口）。
 
 🚀 **一键部署 `deploy-plan`**
 检索到想要的项目后，跟 AI 说「部署到本地」即可：先生成部署计划（安装命令原文、端口、环境变量、依赖、难度、风险提示），确认后克隆到独立目录按计划部署（优先 Docker Compose），验证启动并报告访问地址与停止/删除方法。安全层写死：只部署点名项目、危险命令检出拦截、密钥停下来问用户、不 sudo 不改系统配置。
@@ -77,14 +77,27 @@ $ python3 ghzh.py trending --filter ai,game --limit 3
 
 ## 独立模式说明
 
-默认就是独立模式：英文简介和 README 要点经免费翻译通道（Google 免费翻译接口，MyMemory 回退）译成中文，术语（GitHub / API / CLI 等）和代码会保护不乱译；「值不值得用」由规则分析元数据生成（星数、更新时间、许可证等）。翻译通道是非官方免费接口，可能被限流，失败时自动回退英文原文并标注。想要更深入的解读，加 `--ai` 用 DeepSeek 增强；只想要素材给 AI 助手用，加 `--material`。趋势榜不想翻译加 `--no-translate`。
+默认就是独立模式：英文简介和 README 要点经免费翻译通道（Google 免费翻译接口，MyMemory 回退）译成中文，术语（GitHub / API / CLI 等）和代码会保护不乱译；「值不值得用」由规则分析元数据生成（星数、更新时间、许可证等）。翻译通道是非官方免费接口，可能被限流，失败时自动回退英文原文并标注。想要更深入的解读，加 `--ai` 用大模型增强（DeepSeek/OpenAI/Claude/自定义接口任选）；只想要素材给 AI 助手用，加 `--material`。趋势榜不想翻译加 `--no-translate`。
 
-## AI 增强解读（可选）
+## AI 增强解读（可选，多供应商）
 
-设置 DeepSeek API key 后，加 `--ai` 直接输出中文解读，不用再粘贴给别的 AI：
+加 `--ai` 直接用大模型生成中文解读，不用再粘贴给别的 AI。支持四种供应商，任选其一设置 key 即可（只设一个时自动识别）：
+
+| 供应商 | key 环境变量 | 默认模型 | 说明 |
+|---|---|---|---|
+| DeepSeek | `DEEPSEEK_API_KEY` | `deepseek-chat` | 在 platform.deepseek.com 申请 |
+| OpenAI | `OPENAI_API_KEY` | `gpt-4o-mini` | ChatGPT 会员额度不能当 API key 用，需单独的 API key |
+| Claude | `ANTHROPIC_API_KEY` | `claude-sonnet-4-5` | Anthropic Messages API |
+| 自定义 | `GHZH_AI_API_KEY`（本地可免） | 须指定 | 任意 OpenAI 兼容接口：Kimi、通义、本地 Ollama 等 |
 
 ```bash
-export DEEPSEEK_API_KEY=你的key   # 在 platform.deepseek.com 申请
+export DEEPSEEK_API_KEY=你的key        # 或 OPENAI_API_KEY / ANTHROPIC_API_KEY
+python3 ghzh.py explain anthropics/skills --ai
+
+# 自定义接口（如本地 Ollama，免 key）
+export GHZH_AI_PROVIDER=custom
+export GHZH_AI_BASE_URL=http://localhost:11434/v1
+export GHZH_AI_MODEL=qwen2.5
 python3 ghzh.py explain anthropics/skills --ai
 ```
 
@@ -92,9 +105,12 @@ python3 ghzh.py explain anthropics/skills --ai
 
 | 变量 | 作用 |
 |---|---|
-| `DEEPSEEK_API_KEY` | 启用 `--ai` 中文解读 |
-| `DEEPSEEK_MODEL` | 指定模型，默认 `deepseek-chat` |
+| `GHZH_AI_PROVIDER` | 指定供应商：`deepseek` / `openai` / `claude` / `custom`（不设则按已设置的 key 自动探测，多个时优先 DeepSeek） |
+| `GHZH_AI_MODEL` | 指定模型名（`--ai-model` 参数可覆盖；DeepSeek 也兼容旧变量 `DEEPSEEK_MODEL`） |
+| `GHZH_AI_BASE_URL` | 自定义接口地址（custom 必填，其他供应商也可覆盖默认地址） |
 | `GITHUB_TOKEN` | 提高 GitHub API 限额（不设置也能用，每小时 60 次） |
+
+命令行也可临时指定：`--ai-provider claude --ai-model 模型名`。无 key 或调用失败时自动回退独立模式并中文提示，不会报错中断。key 只从环境变量读取，不硬编码、不打印。
 
 ## 作为 Muse 技能使用
 
@@ -129,7 +145,7 @@ python3 -m unittest discover -s tests -v
 
 - [x] 单项目解读素材抓取
 - [x] Trending 抓取 + 分类过滤
-- [x] DeepSeek 直连中文解读
+- [x] 大模型直连中文解读（DeepSeek/OpenAI/Claude/自定义 OpenAI 兼容接口）
 - [x] 独立模式：无 AI / 无 key 直接出中文报告
 - [x] 主动检索：按需求批量找候选工具（中英文需求）
 - [x] 部署到本地：部署计划提取 + AI 部署工作流（安全确认）
