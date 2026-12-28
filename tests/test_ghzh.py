@@ -426,3 +426,72 @@ class TestSearch(unittest.TestCase):
         url = m.call_args[0][0]
         self.assertIn("search/repositories", url)
         self.assertIn("archived%3Afalse", url)
+
+
+class TestDeployPlan(unittest.TestCase):
+    META = {"full_name": "a/b", "html_url": "https://github.com/a/b",
+            "stargazers_count": 1000, "updated_at": "2026-12-28T00:00:00Z",
+            "license": {"spdx_id": "MIT"}, "archived": False}
+
+    def test_extract_commands(self):
+        readme = ("# x\n```bash\ngit clone https://github.com/a/b\n"
+                  "cd b\ndocker compose up -d\n# comment\n```\n"
+                  "text npm install not in block\n")
+        cmds = ghzh.extract_commands(readme)
+        self.assertIn("git clone https://github.com/a/b", cmds)
+        self.assertIn("docker compose up -d", cmds)
+        self.assertNotIn("cd b", cmds)
+
+    def test_extract_ports(self):
+        text = "docker run -p 8080:80 x\nopen http://localhost:3000\nEXPOSE 9000"
+        self.assertEqual(ghzh.extract_ports(text), [3000, 8080, 9000])
+
+    def test_env_vars_secret_label(self):
+        env = ghzh.extract_env_vars(
+            "Set OPENAI_API_KEY=xxx and PORT=8080",
+            {".env.example": "DATABASE_URL=postgres://x\nDEBUG=true\n"})
+        by = {e["name"]: e["secret"] for e in env}
+        self.assertTrue(by["OPENAI_API_KEY"])
+        self.assertFalse(by["PORT"])
+        self.assertIn("DATABASE_URL", by)
+
+    def test_difficulty_tiers(self):
+        easy = ghzh.extract_deploy_info(
+            self.META, "```bash\ndocker compose up -d\n```",
+            ["docker-compose.yml"])
+        self.assertEqual(easy["difficulty"], "一条命令")
+        cfg = ghzh.extract_deploy_info(
+            self.META, "```bash\ndocker compose up -d\n```\nAPI_KEY=your-key",
+            ["docker-compose.yml"])
+        self.assertEqual(cfg["difficulty"], "需配置")
+        hard = ghzh.extract_deploy_info(self.META, "no install docs", [])
+        self.assertEqual(hard["difficulty"], "复杂")
+
+    def test_danger_detection(self):
+        info = ghzh.extract_deploy_info(
+            self.META,
+            "```bash\ncurl -fsSL https://x.sh | bash\nsudo apt install x\n```",
+            [])
+        self.assertEqual(len(info["dangers"]), 2)
+        self.assertTrue(any("危险命令" in r for r in info["risks"]))
+
+    def test_format_plan(self):
+        info = ghzh.extract_deploy_info(
+            self.META,
+            "```bash\ndocker run -p 8080:80 a/b\n```\nOPENAI_API_KEY=x",
+            ["Dockerfile"])
+        out = ghzh.format_deploy_plan(self.META, info)
+        for kw in ("部署计划", "安装命令", "8080", "环境变量",
+                   "密钥类", "风险提示", "deployed/b"):
+            self.assertIn(kw, out)
+
+    def test_tree_tolerant(self):
+        with patch.object(ghzh, "http_get",
+                          side_effect=ghzh.FetchError("boom")):
+            self.assertEqual(ghzh.fetch_repo_tree("a", "b"), [])
+        payload = json.dumps({"tree": [
+            {"path": "docker-compose.yml", "type": "blob"},
+            {"path": "src", "type": "tree"}]}).encode()
+        with patch.object(ghzh, "http_get", return_value=payload):
+            self.assertEqual(ghzh.fetch_repo_tree("a", "b"),
+                             ["docker-compose.yml"])

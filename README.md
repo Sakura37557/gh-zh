@@ -2,13 +2,16 @@
 
 中文开发者刷 GitHub 的三大烦恼：英文项目看不懂、趋势榜不知道挑哪个、想找工具不知道搜什么。gh-zh 一次解决，专为 AI 助手设计，也可独立使用。
 
-## 三大功能
+## 四大功能
 
 🔍 **找工具 `search`**
 说出需求就能批量找：「自托管相册」「量化回测」，中文自动转英文关键词，GitHub 官方 API 实时搜索，自动过滤归档 / 低星 / 停更项目，按星数 + 活跃度综合排序，候选列表带中文简介。
 
 📖 **看懂项目 `explain`**
 贴仓库链接，抓取元数据 + README 并清洗广告噪音，输出结构化素材供 AI 解读：干什么的、解决什么问题、怎么装、值不值得用、适合谁。无 AI 时独立模式直接生成中文报告（免费翻译 + 规则判断），配 DeepSeek key 可增强。
+
+🚀 **一键部署 `deploy-plan`**
+检索到想要的项目后，跟 AI 说「部署到本地」即可：先生成部署计划（安装命令原文、端口、环境变量、依赖、难度、风险提示），确认后克隆到独立目录按计划部署（优先 Docker Compose），验证启动并报告访问地址与停止/删除方法。安全层写死：只部署点名项目、危险命令检出拦截、密钥停下来问用户、不 sudo 不改系统配置。
 
 📈 **刷榜挑项目 `trending`**
 每日 GitHub 趋势中文版，简介自动翻译，按 AI / 金融 / 游戏 / 工具等分类，支持兴趣过滤，扫一眼就知道哪个值得点开。
@@ -51,6 +54,7 @@ python3 ghzh.py trending --since weekly --lang python --limit 10
 python3 ghzh.py search "自托管相册"
 python3 ghzh.py search "ai video generation" --limit 10 --lang python
 python3 ghzh.py search "量化回测" --min-stars 10   # 小众领域降低星数门槛
+python3 ghzh.py deploy-plan immich-app/immich   # 部署计划：命令/端口/环境变量/风险
 ```
 
 ## 演示输出

@@ -5,6 +5,7 @@
   explain <owner/repo|URL> [--ai]   抓仓库元数据 + README，输出中文解读素材
   trending [--since daily] [--lang python] [--filter ai,finance,game]
   search "<需求>" [--limit N]        按需求批量搜索候选仓库（中英文均可）
+  deploy-plan <owner/repo|URL>       提取部署计划（命令/端口/环境变量/风险）
 
 中文解读本身可由调用方 AI 完成；加 --ai 且设置 DEEPSEEK_API_KEY 时，
 直接调用 DeepSeek 生成中文解读。
@@ -16,6 +17,7 @@ import json
 import math
 import os
 import re
+import shlex
 import sys
 import urllib.error
 import urllib.parse
@@ -1286,6 +1288,270 @@ def cmd_search(args: argparse.Namespace) -> int:
     return 0
 
 
+# ---------------------------------------------------------------- 部署计划
+
+_DEPLOY_CMD_RE = re.compile(
+    r"^(?:\$\s*)?("
+    r"docker(?:\s+compose|-compose)\b.*|docker\s+(?:run|build|pull)\b.*|"
+    r"git\s+clone\b.*|npm\b.*|pnpm\b.*|yarn\b.*|npx\b.*|"
+    r"pip3?\b.*|pipx\b.*|uv\b.*|poetry\b.*|cargo\b.*|"
+    r"go\s+(?:install|run|build)\b.*|make\b.*|brew\b.*|"
+    r"python3?\s+-m\b.*|curl\b.*\|.*|wget\b.*\|.*|sudo\b.*"
+    r")$", re.I)
+_DANGER_RE = re.compile(
+    r"curl[^|\n]*\|\s*(?:sudo\s+)?(?:ba)?sh|wget[^|\n]*\|\s*(?:sudo\s+)?(?:ba)?sh|"
+    r"\bsudo\b|rm\s+(?:-[a-z]*r[a-z]*f|-[a-z]*f[a-z]*r|-r\s+-f|-f\s+-r|--recursive)\b|chmod\s+(?:-R\s+)?777\b|--privileged\b|(?:ba)?sh\s+<\(\s*(?:curl|wget)|"
+    r"docker\.sock", re.I)
+_SECRET_RE = re.compile(
+    r"(?:^|_)(?:API_?KEY|SECRET|TOKEN|PASSWORD|PASSWD|PWD|PASS|CREDENTIAL|"
+    r"PRIVATE_?KEY|ACCESS_?KEY)(?:_|$)", re.I)
+_ENV_NAME_RE = re.compile(r"\b([A-Z][A-Z0-9_]{2,})\b")
+_ENV_STOP = {"README","LICENSE","HTTP","HTTPS","API","CLI","JSON","YAML","HTML",
+             "URL","CPU","GPU","RAM","OS","MIT","GPL","AGPL","TODO","NOTE",
+             "WARNING","EXPOSE","FROM","COPY","RUN","CMD","ENV","ARG","WORKDIR",
+             "USAGE","EXAMPLE","EXAMPLES","INSTALL","INSTALLATION","FEATURES",
+             "LICENSE","CONTRIBUTING","CHANGELOG","SECURITY","SUPPORT"}
+
+
+def fetch_repo_tree(owner: str, repo: str, branch: str = "main") -> list[str]:
+    """递归拿仓库文件清单；失败容错返回空列表。"""
+    for br in dict.fromkeys([branch, "main", "master"]):
+        try:
+            url = (f"https://api.github.com/repos/{owner}/{repo}"
+                   f"/git/trees/{urllib.parse.quote(br, safe='')}?recursive=1")
+            data = json.loads(http_get(
+                url, {"Accept": "application/vnd.github+json"}
+            ).decode("utf-8"))
+            tree = data.get("tree") or []
+            return [t["path"] for t in tree
+                    if isinstance(t, dict) and t.get("type") == "blob"
+                    and t.get("path")]
+        except (FetchError, ValueError, KeyError):
+            continue
+    return []
+
+
+def fetch_file_text(owner: str, repo: str, path: str) -> str:
+    """拿单个文件原文；失败容错返回空串。"""
+    try:
+        url = (f"https://api.github.com/repos/{owner}/{repo}/contents/"
+               f"{urllib.parse.quote(path)}")
+        data = http_get(url, {"Accept": "application/vnd.github.raw+json"})
+        return data.decode("utf-8", errors="replace")[:20000]
+    except FetchError:
+        return ""
+
+
+def _code_blocks(text: str) -> list[str]:
+    return re.findall(r"```[^\n]*\n(.*?)```", text or "", re.S)
+
+
+def extract_commands(readme: str, limit: int = 20) -> list[str]:
+    cmds: list[str] = []
+    for block in _code_blocks(readme):
+        for line in block.splitlines():
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            m = _DEPLOY_CMD_RE.match(line)
+            if m and m.group(1) not in cmds:
+                cmds.append(m.group(1))
+                if len(cmds) >= limit:
+                    return cmds
+    return cmds
+
+
+def extract_ports(text: str) -> list[int]:
+    ports: set[int] = set()
+    for pat in (r"-p\s+(\d{2,5}):\d{2,5}",
+                r"localhost:(\d{2,5})", r"127\.0\.0\.1:(\d{2,5})",
+                r"EXPOSE\s+([\d\s]+)",
+                r"^\s*-\s*[\"']?(\d{2,5}):\d{2,5}[\"']?\s*$"):
+        for m in re.finditer(pat, text or "", re.M | re.I):
+            for tok in m.group(1).split():
+                if tok.isdigit() and 1 <= int(tok) <= 65535:
+                    ports.add(int(tok))
+    return sorted(ports)
+
+
+def extract_env_vars(readme: str, extra_files: dict | None = None) -> list[dict]:
+    names: dict[str, bool] = {}
+    sources = [readme or ""] + list((extra_files or {}).values())
+    for src in sources:
+        for m in re.finditer(r"(?:^|\s)(?:-\s*)?([A-Z][A-Z0-9_]{2,})\s*[:=]",
+                             src, re.M):
+            names.setdefault(m.group(1), False)
+        for m in re.finditer(r"\$\{([A-Z][A-Z0-9_]{2,})", src):
+            names.setdefault(m.group(1), False)
+    for n in list(names):
+        if n in _ENV_STOP:
+            del names[n]
+    items = [{"name": n, "secret": bool(_SECRET_RE.search(n))}
+             for n in names]
+    items.sort(key=lambda e: (not e["secret"], e["name"]))
+    return items[:40]
+
+
+def extract_deploy_info(meta: dict, readme: str, files: list[str],
+                        extra_files: dict | None = None) -> dict:
+    extra_files = extra_files or {}
+    basenames = {f.rsplit("/", 1)[-1].lower() for f in files}
+    commands = extract_commands(readme)
+    compose_text = "\n".join(v for k, v in extra_files.items()
+                             if "compose" in k.lower())
+    all_text = "\n".join([readme or "", compose_text] + commands)
+    ports = extract_ports(all_text)
+    env_vars = extract_env_vars(readme, extra_files)
+    has_compose = any("compose" in b and b.endswith((".yml", ".yaml"))
+                      for b in basenames) or "docker compose" in all_text.lower() \
+        or "docker-compose" in all_text.lower()
+    deps: list[str] = []
+    checks = [("Dockerfile", "Docker"), ("docker-compose.yml", "Docker Compose"),
+              ("docker-compose.yaml", "Docker Compose"),
+              ("package.json", "Node.js"), ("requirements.txt", "Python"),
+              ("pyproject.toml", "Python"), ("go.mod", "Go"),
+              ("cargo.toml", "Rust"), ("pom.xml", "Java/Maven"),
+              ("build.gradle", "Java/Gradle"), ("gemfile", "Ruby"),
+              ("composer.json", "PHP")]
+    for fname, label in checks:
+        if fname.lower() in basenames and label not in deps:
+            deps.append(label)
+    for pat, label in ((r"node(?:\.js)?\s*(?:>=?|v)?\s*(\d+)", "Node.js"),
+                       (r"python\s*(?:>=?)?\s*(3\.\d+)", "Python"),
+                       (r"go\s*(?:>=?)?\s*(1\.\d+)", "Go")):
+        m = re.search(pat, all_text, re.I)
+        if m:
+            entry = f"{label} {m.group(1)}+"
+            if entry not in deps:
+                deps.append(entry)
+    secrets = [e["name"] for e in env_vars if e["secret"]]
+    dangers = [c for c in commands if _DANGER_RE.search(c)]
+    for block in _code_blocks(readme):
+        for line in block.splitlines():
+            line = line.strip().lstrip("$ ").strip()
+            if line and _DANGER_RE.search(line) and line not in dangers:
+                dangers.append(line)
+    services = len(re.findall(r"^\s+image:\s*\S+", compose_text, re.M))
+    if not commands and not has_compose:
+        difficulty, reason = "复杂", "README 未提取到明确安装命令，需人工看文档"
+    elif has_compose and not secrets and not env_vars:
+        difficulty, reason = "一条命令", "有 Docker Compose 且无必填密钥类环境变量"
+    elif secrets or len(commands) > 4 or env_vars:
+        difficulty, reason = "需配置", "需要填写环境变量或多步命令"
+    else:
+        difficulty, reason = "一条命令", "安装命令少且无必填配置"
+    if services > 4 and difficulty == "一条命令":
+        difficulty, reason = "需配置", f"Compose 含多个服务（约 {services} 个），资源占用较高"
+    risks: list[str] = []
+    if ports:
+        risks.append("将开放端口：" + "、".join(str(p) for p in ports)
+                     + "（仅本机访问，勿直接暴露公网）")
+    if secrets:
+        risks.append("需要密钥类环境变量（" + "、".join(secrets[:6])
+                     + "），须由用户本人提供，AI 不得编造或外传")
+    for d in dangers:
+        risks.append(f"危险命令检出，执行前必须人工检查：`{d}`")
+    if meta.get("archived"):
+        risks.append("仓库已归档不再维护，部署前确认是否仍值得用")
+    spdx = (meta.get("license") or {}).get("spdx_id") or ""
+    if not spdx or spdx == "NOASSERTION":
+        risks.append("许可证未声明，默认保留所有权利，自用外慎分发/商用")
+    if not risks:
+        risks.append("未检出明显风险项；仍须先确认计划再执行陌生代码")
+    if has_compose and not any("compose" in c for c in commands):
+        compose_files = [f for f in files
+                         if "compose" in f.rsplit("/", 1)[-1].lower()
+                         and f.endswith((".yml", ".yaml"))
+                         and "dev" not in f and "override" not in f]
+        compose_files = [f for f in compose_files
+                         if not any(x in f.lower() for x in
+                                    ("e2e", "test", "devcontainer"))]
+        compose_files.sort(key=lambda f: (
+            0 if f.rsplit("/", 1)[-1].lower() in
+            ("docker-compose.yml", "docker-compose.yaml",
+             "compose.yml", "compose.yaml") else 1,
+            f.count("/"), len(f)))
+        if compose_files:
+            commands.append(f"docker compose -f {shlex.quote(compose_files[0])} up -d"
+                            "  # 标准 Compose 启动（README 未给命令时合成）")
+    method = ("Docker Compose（优先）" if has_compose else
+              "官方安装命令" if commands else "未明确，需人工确认")
+    return {"commands": commands, "ports": ports, "env_vars": env_vars,
+            "dependencies": deps, "difficulty": difficulty,
+            "difficulty_reason": reason, "risks": risks, "method": method,
+            "has_compose": has_compose, "dangers": dangers,
+            "license": spdx or "未声明",
+            "archived": bool(meta.get("archived"))}
+
+
+def format_deploy_plan(meta: dict, info: dict) -> str:
+    full = meta.get("full_name", "")
+    repo = full.split("/")[-1] if full else "repo"
+    lines = [f"# {full} · 部署计划", "",
+             "| 项 | 值 |", "|---|---|",
+             f"| 仓库 | [{full}]({meta.get('html_url', '')}) |",
+             f"| 星数 | {(meta.get('stargazers_count') or 0):,} |",
+             f"| 许可证 | {info['license']} |",
+             f"| 最近更新 | {(meta.get('updated_at') or '')[:10]} |",
+             f"| 部署方式 | {info['method']} |",
+             f"| 预估难度 | {info['difficulty']}（{info['difficulty_reason']}） |",
+             f"| 依赖 | {'、'.join(info['dependencies']) or '未明确'} |",
+             f"| 端口 | {'、'.join(str(p) for p in info['ports']) or '未检出'} |",
+             "", "## 安装命令（原文）", ""]
+    if info["commands"]:
+        lines.append("```bash")
+        for c in info["commands"]:
+            warn = "  # ⚠️ 危险命令，执行前人工检查" if c in info["dangers"] else ""
+            lines.append(c + warn)
+        lines.append("```")
+    else:
+        lines.append("（README 未提取到安装命令，需人工查看官方文档）")
+    lines += ["", "## 环境变量", ""]
+    if info["env_vars"]:
+        for e in info["env_vars"]:
+            tag = "（密钥类，须用户本人提供）" if e["secret"] else ""
+            lines.append(f"- `{e['name']}`{tag}")
+    else:
+        lines.append("（未检出必填环境变量）")
+    lines += ["", "## 风险提示", ""]
+    lines += [f"- {r}" for r in info["risks"]]
+    lines += ["", "## 下一步（需用户确认后执行）", "",
+              f"1. 克隆到独立目录 `~/workspace/deployed/{repo}/`",
+              "2. 按上列命令部署（优先 Docker Compose），密钥类变量停下来问用户",
+              "3. 验证启动（端口/进程/日志），报告访问地址",
+              "4. 报告停止与删除方法；不 sudo、不改系统配置（除非用户确认）",
+              "", "（部署计划由 gh-zh 提取生成，命令为 README 原文；"
+              "执行前 AI 须向用户汇报并确认）"]
+    return "\n".join(lines)
+
+
+def cmd_deploy_plan(args: argparse.Namespace) -> int:
+    owner, repo = parse_repo_ref(args.repo)
+    meta = fetch_repo(owner, repo)
+    readme = fetch_readme(owner, repo)
+    files = fetch_repo_tree(owner, repo, meta.get("default_branch") or "main")
+    extra: dict[str, str] = {}
+    wanted = ("docker-compose.yml", "docker-compose.yaml", "compose.yml",
+              "compose.yaml", ".env.example", ".env.sample", "example.env",
+              "package.json")
+    def _prio(f: str) -> int:
+        b = f.rsplit("/", 1)[-1].lower()
+        if "compose" in b and "dev" not in b and "override" not in b:
+            return 0
+        if "env" in b:
+            return 1
+        return 2
+    for f in sorted(files, key=_prio):
+        if f.rsplit("/", 1)[-1].lower() in wanted and len(extra) < 4:
+            text = fetch_file_text(owner, repo, f)
+            if text:
+                extra[f] = text
+    info = extract_deploy_info(meta, readme, files, extra)
+    print(format_deploy_plan(meta, info))
+    return 0
+
+
+
 # ---------------------------------------------------------------- main
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1327,6 +1593,10 @@ def build_parser() -> argparse.ArgumentParser:
     ps.add_argument("--no-translate", action="store_true",
                     help="简介不翻译，显示英文原文")
     ps.set_defaults(func=cmd_search)
+
+    pd = sub.add_parser("deploy-plan", help="提取部署计划（命令/端口/环境变量/风险）")
+    pd.add_argument("repo", help="owner/repo 或 GitHub 链接")
+    pd.set_defaults(func=cmd_deploy_plan)
     return p
 
 
