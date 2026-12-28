@@ -302,3 +302,79 @@ class TestDSReviewFixes(unittest.TestCase):
         out = ghzh.extract_readme_excerpt(readme)
         self.assertIn("Twitter API", out)
         self.assertIn("Windows", out)
+
+
+class TestSearch(unittest.TestCase):
+    def test_query_english_passthrough(self):
+        self.assertEqual(ghzh.query_to_english("self-hosted photo album"),
+                         "self-hosted photo album")
+
+    def test_query_chinese_mapping(self):
+        out = ghzh.query_to_english("自托管相册")
+        self.assertIn("self-hosted", out)
+        self.assertIn("photo", out)
+        self.assertIn("album", out)
+
+    def test_query_chinese_video(self):
+        out = ghzh.query_to_english("AI视频生成工具")
+        self.assertIn("video", out)
+        self.assertIn("generation", out)
+
+    def test_build_search_query(self):
+        q = ghzh.build_search_query("photo album", lang="python",
+                                    min_stars=100)
+        self.assertIn("archived:false", q)
+        self.assertIn("stars:>=100", q)
+        self.assertIn("language:python", q)
+        q0 = ghzh.build_search_query("photo", min_stars=0)
+        self.assertNotIn("stars:", q0)
+
+    def _item(self, name, stars, updated, archived=False, desc=""):
+        return {"full_name": name, "stargazers_count": stars,
+                "updated_at": updated, "archived": archived,
+                "description": desc, "topics": [],
+                "html_url": f"https://github.com/{name}",
+                "language": "Python",
+                "license": {"spdx_id": "MIT"}}
+
+    def test_rank_filters_and_sorts(self):
+        from datetime import datetime, timezone
+        now = datetime(2026, 12, 29, tzinfo=timezone.utc)
+        items = [
+            self._item("a/old-photo", 9000, "2020-01-01T00:00:00Z",
+                       desc="photo album"),
+            self._item("b/archived", 9000, "2026-12-01T00:00:00Z",
+                       archived=True, desc="photo album"),
+            self._item("c/photo-album", 500, "2026-12-20T00:00:00Z",
+                       desc="self-hosted photo album"),
+            self._item("d/big", 20000, "2026-12-20T00:00:00Z",
+                       desc="unrelated thing"),
+        ]
+        ranked = ghzh.rank_candidates(items, "self-hosted photo album",
+                                      limit=10, now=now)
+        names = [r["full_name"] for r in ranked]
+        self.assertNotIn("a/old-photo", names)
+        self.assertNotIn("b/archived", names)
+        self.assertIn("photo", ranked[names.index("c/photo-album")]
+                      ["_matched"])
+
+    def test_format_search(self):
+        items = [dict(self._item("c/photo-album", 500,
+                                 "2026-12-20T00:00:00Z",
+                                 desc="A photo album"),
+                      _matched=["photo", "album"])]
+        out = ghzh.format_search(items, "自托管相册",
+                                 "self-hosted photo album",
+                                 translate=False)
+        self.assertIn("c/photo-album", out)
+        self.assertIn("匹配：photo, album", out)
+        self.assertIn("explain", out)
+
+    def test_fetch_search_mock(self):
+        payload = json.dumps({"items": [{"full_name": "a/b"}]}).encode()
+        with patch.object(ghzh, "http_get", return_value=payload) as m:
+            items = ghzh.fetch_search("photo album", limit=5)
+        self.assertEqual(items[0]["full_name"], "a/b")
+        url = m.call_args[0][0]
+        self.assertIn("search/repositories", url)
+        self.assertIn("archived%3Afalse", url)

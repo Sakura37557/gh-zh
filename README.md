@@ -8,6 +8,7 @@ gh-zh 是一个零依赖的 Python 小工具，帮你把 GitHub 项目变成中�
 - **趋势榜中文筛选层**：抓 GitHub Trending，简介自动译成中文，每项标注分类（资源清单 / AI / 金融 / 游戏 / 前端 / 安全 / 数据 / 运维 / 工具），只看你关心的领域。
 - **README 要点清洗**：自动跳过广告、赞助、社交链接段落，优先提取目录、功能列表和安装命令（命令保留原文不翻译），截断按段落完整性。
 - **术语词典**：awesome list → 精选清单、repository → 仓库、framework → 框架等常见词预替换，翻译后修正机翻腔。
+- **主动检索批量找工具**：告诉它你需要什么（如「自托管相册」「AI 视频生成」），中英文需求都行，批量搜索 GitHub 返回候选列表——星数、许可证、更新时间、中文简介、匹配关键词，自动过滤归档/低星/长期未更新，按星数+活跃度综合排序。给 AI 助手用时：先 `search` 找候选，再对 Top 3 跑 `explain` 深挖对比，最后给推荐结论。
 
 ## 快速开始
 
@@ -29,6 +30,11 @@ python3 ghzh.py trending --filter ai,game
 
 # 本周榜、只看 Python 项目、最多 10 条
 python3 ghzh.py trending --since weekly --lang python --limit 10
+
+# 主动检索：按需求批量找工具（中文需求自动转英文关键词）
+python3 ghzh.py search "自托管相册"
+python3 ghzh.py search "ai video generation" --limit 10 --lang python
+python3 ghzh.py search "量化回测" --min-stars 10   # 小众领域降低星数门槛
 ```
 
 ## 演示输出
@@ -105,6 +111,7 @@ python3 -m unittest discover -s tests -v
 - [x] Trending 抓取 + 分类过滤
 - [x] DeepSeek 直连中文解读
 - [x] 独立模式：无 AI / 无 key 直接出中文报告
+- [x] 主动检索：按需求批量找候选工具（中英文需求）
 - [ ] 每日中文趋势推送（定时任务）
 - [ ] 网页版：贴链接出解读
 - [ ] 浏览器插件：GitHub 页面内一键中文解读

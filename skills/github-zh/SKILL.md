@@ -1,6 +1,6 @@
 ---
 name: github-zh
-description: GitHub 项目中文解读。用户贴 GitHub 仓库链接、问某个开源项目是干什么的、或问 GitHub 趋势/有什么火的项目时使用。先用 ghzh.py 抓素材，再用中文解读，术语保留英文。
+description: GitHub 项目中文解读与主动检索。用户贴 GitHub 仓库链接、问某个开源项目是干什么的、问 GitHub 趋势/有什么火的项目、或说「帮我找 XX 工具/有没有做 XX 的开源项目」时使用。先用 ghzh.py 抓素材/批量找候选，再用中文解读对比，术语保留英文。
 ---
 
 # github-zh — GitHub 项目中文解读
@@ -32,6 +32,24 @@ python3 <仓库路径>/ghzh.py trending --filter ai,finance,game
 ```
 
 按用户兴趣选 filter（默认 ai,finance,game）。输出时把每项英文简介翻成一句话中文，标注分类和星数，并挑出最值得看的 2-3 个说明理由。不要只贴英文原样。
+
+## 主动检索：帮我找工具
+
+用户说「帮我找 XX 工具」「有没有做 XX 的开源项目」「我需要一个 XX」时，不要凭记忆推荐，先批量检索：
+
+```bash
+# 需求中英文均可，中文自动转英文关键词
+python3 <仓库路径>/ghzh.py search "自托管相册" --limit 10
+python3 <仓库路径>/ghzh.py search "ai video generation" --limit 10 --lang python
+```
+
+工作流（固定三步）：
+
+1. **批量找候选**：跑 `search`，拿到按星数+活跃度+关键词匹配综合排序的候选列表（已过滤归档/低星/长期未更新）。需求太宽泛时先问清场景，或拆成 2-3 个具体需求分别搜。
+2. **深挖 Top 3**：对前 3 名逐个跑 `explain <owner/repo> --material` 抓素材，对比功能、成熟度、许可证、部署难度。
+3. **给推荐结论**：明确推荐 1 个首选 + 理由，列备选及各自适合谁；不要只贴列表。数字以脚本抓取为准，注明数据日期。
+
+参数：`--min-stars` 调质量门槛（小众领域降到 0-10）、`--max-age-days` 调活跃度过滤、`--sort updated` 看最新动态。
 
 ## 注意
 

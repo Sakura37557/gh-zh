@@ -4,6 +4,7 @@
 零第三方依赖的 Python CLI：
   explain <owner/repo|URL> [--ai]   抓仓库元数据 + README，输出中文解读素材
   trending [--since daily] [--lang python] [--filter ai,finance,game]
+  search "<需求>" [--limit N]        按需求批量搜索候选仓库（中英文均可）
 
 中文解读本身可由调用方 AI 完成；加 --ai 且设置 DEEPSEEK_API_KEY 时，
 直接调用 DeepSeek 生成中文解读。
@@ -12,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import sys
@@ -930,6 +932,236 @@ def cmd_trending(args: argparse.Namespace) -> int:
     return 0
 
 
+# ---------------------------------------------------------------- search
+
+# 中文需求 -> 英文关键词映射（长词优先匹配）
+ZH_EN_KEYWORDS: list[tuple[str, str]] = [
+    ("自托管", "self-hosted"), ("自建", "self-hosted"),
+    ("相册", "photo album"), ("照片", "photo"), ("图片", "image"),
+    ("视频生成", "video generation"), ("视频", "video"),
+    ("音频", "audio"), ("语音", "voice speech"), ("音乐", "music"),
+    ("笔记", "notes"), ("知识库", "knowledge base"),
+    ("网盘", "cloud storage"), ("文件管理", "file manager"),
+    ("密码管理", "password manager"), ("密码", "password"),
+    ("博客", "blog"), ("论坛", "forum"), ("聊天", "chat"),
+    ("邮件", "email"), ("日历", "calendar"), ("待办", "todo"),
+    ("记账", "accounting finance"), ("股票", "stock"),
+    ("量化", "quant trading"), ("加密货币", "crypto"),
+    ("游戏", "game"), ("模拟器", "emulator"),
+    ("人工智能", "ai"), ("大模型", "llm"), ("智能体", "ai agent"),
+    ("机器学习", "machine learning"), ("深度学习", "deep learning"),
+    ("图像生成", "image generation"), ("绘画", "image generation"),
+    ("翻译", "translation"), ("爬虫", "web scraper crawler"),
+    ("数据分析", "data analytics"), ("数据库", "database"),
+    ("监控", "monitoring"), ("备份", "backup"),
+    ("下载器", "downloader"), ("下载", "downloader"),
+    ("播放器", "player"), ("阅读器", "reader"),
+    ("编辑器", "editor"), ("终端", "terminal"),
+    ("浏览器", "browser"), ("插件", "plugin extension"),
+    ("工具", "tool"), ("框架", "framework"), ("库", "library"),
+    ("客户端", "client"), ("服务器", "server"),
+    ("自动化", "automation"), ("工作流", "workflow"),
+    ("开源", "open source"), ("免费", "free"),
+    ("本地", "local"), ("离线", "offline"),
+    ("搜索", "search"), ("推荐", "recommendation"),
+    ("财务", "finance"), ("健康", "health"),
+    ("学习", "learning"), ("教育", "education"),
+    ("地图", "maps"), ("天气", "weather"),
+    ("新闻", "news"), ("社交", "social"),
+    ("团队协作", "collaboration"), ("项目管理", "project management"),
+    ("代码生成", "code generation"), ("编程", "coding"),
+    ("部署", "deployment"), ("容器", "docker container"),
+    ("安全", "security"), ("加密", "encryption"),
+    ("文档", "documentation"), ("演示", "presentation slides"),
+    ("表格", "spreadsheet"), ("幻灯片", "slides"),
+]
+
+
+def _translate_zh_to_en(text: str) -> str | None:
+    """中文译英文（免费通道），失败返回 None。"""
+    q = urllib.parse.quote(text)
+    url = ("https://translate.googleapis.com/translate_a/single"
+           f"?client=gtx&sl=zh-CN&tl=en&dt=t&q={q}")
+    try:
+        data = json.loads(http_get(url).decode("utf-8"))
+        out = "".join(seg[0] for seg in data[0] if seg and seg[0])
+        return out.strip() or None
+    except Exception:
+        return None
+
+
+def query_to_english(query: str) -> str:
+    """把中文需求转成英文搜索关键词；英文原样返回。
+
+    先用内置映射替换常见词，剩余中文片段走翻译通道，
+    翻译失败则丢弃中文片段（只保留已映射/英文部分）。
+    """
+    if not re.search(r"[\u4e00-\u9fff]", query):
+        return query.strip()
+    text = query
+    parts: list[str] = []
+    for zh, en in sorted(ZH_EN_KEYWORDS, key=lambda x: -len(x[0])):
+        if zh in text:
+            parts.append(en)
+            text = text.replace(zh, " ")
+    # 已有英文词保留
+    parts.extend(re.findall(r"[A-Za-z0-9][A-Za-z0-9+._-]*", text))
+    # 剩余中文片段翻译
+    rest = "".join(re.findall(r"[\u4e00-\u9fff]+", text))
+    # 去掉无意义虚词
+    rest = re.sub(r"[的了是帮我找一个想要需要有没有可以吗呢吧]", "", rest)
+    if len(rest) >= 2:
+        en = _translate_zh_to_en(rest)
+        if en:
+            parts.append(en)
+    seen: list[str] = []
+    for p in parts:
+        for w in p.split():
+            if w.lower() not in [s.lower() for s in seen]:
+                seen.append(w)
+    return " ".join(seen) or query.strip()
+
+
+def build_search_query(query_en: str, lang: str | None = None,
+                       min_stars: int = 50) -> str:
+    q = query_en
+    q += " archived:false"
+    if min_stars > 0:
+        q += f" stars:>={min_stars}"
+    if lang:
+        q += f" language:{lang}"
+    return q
+
+
+def _fetch_search_once(query_en: str, sort: str, per_page: int,
+                       lang: str | None, min_stars: int) -> list[dict]:
+    q = build_search_query(query_en, lang, min_stars)
+    url = ("https://api.github.com/search/repositories?q="
+           + urllib.parse.quote(q)
+           + f"&sort={sort}&order=desc&per_page={per_page}")
+    try:
+        data = json.loads(http_get(
+            url, {"Accept": "application/vnd.github+json"}).decode("utf-8"))
+    except (json.JSONDecodeError, UnicodeDecodeError) as e:
+        raise FetchError("GitHub 搜索返回异常（可能被限流，"
+                         "可设置 GITHUB_TOKEN 提限额）") from e
+    return data.get("items") or []
+
+
+def fetch_search(query_en: str, sort: str = "stars", limit: int = 10,
+                 lang: str | None = None, min_stars: int = 50) -> list[dict]:
+    """搜索候选；多词查询再补一轮放宽查询（去尾词）合并去重，
+    避免 GitHub 全词 AND 把 Immich 这类不含 album 的大项目漏掉。"""
+    per_page = min(100, max(limit * 3, limit, 10))
+    items = _fetch_search_once(query_en, sort, per_page, lang, min_stars)
+    tokens = query_en.split()
+    if len(tokens) >= 3:
+        try:
+            broad = _fetch_search_once(" ".join(tokens[:-1]), sort,
+                                       per_page, lang, min_stars)
+        except FetchError:
+            broad = []
+        seen = {it.get("full_name") for it in items}
+        items += [it for it in broad if it.get("full_name") not in seen]
+    return items
+
+
+def _days_since(iso: str, now: datetime | None = None) -> int | None:
+    try:
+        dt = datetime.strptime(iso, "%Y-%m-%dT%H:%M:%SZ").replace(
+            tzinfo=timezone.utc)
+    except (ValueError, TypeError):
+        return None
+    return ((now or datetime.now(timezone.utc)) - dt).days
+
+
+def rank_candidates(items: list[dict], query_en: str, limit: int = 10,
+                    max_age_days: int = 730,
+                    now: datetime | None = None) -> list[dict]:
+    """质量过滤 + 综合排序（星数对数 + 活跃度 + 关键词匹配）。"""
+    tokens = [t.lower() for t in re.findall(r"[A-Za-z0-9]+", query_en)
+              if len(t) > 1]
+    out = []
+    for it in items:
+        if it.get("archived"):
+            continue
+        days = _days_since(it.get("updated_at") or "", now)
+        if max_age_days > 0 and days is not None and days > max_age_days:
+            continue
+        stars = it.get("stargazers_count") or 0
+        haystack = " ".join([
+            it.get("full_name") or "", it.get("description") or "",
+        ] + list(it.get("topics") or [])).lower()
+        matched = [t for t in tokens
+                   if re.search(rf"(?<![a-z0-9]){re.escape(t)}"
+                                rf"(?![a-z0-9])", haystack)]
+        score = math.log10(stars + 1) * 10
+        if days is not None:
+            if days <= 30:
+                score += 5
+            elif days <= 90:
+                score += 3
+            elif days <= 365:
+                score += 1
+        score += len(matched) * 2
+        out.append({**it, "_matched": matched, "_score": score,
+                    "_days": days})
+    out.sort(key=lambda x: -x["_score"])
+    return out[:limit] if limit > 0 else out
+
+
+def format_search(items: list[dict], query: str, query_en: str,
+                  translate: bool = True) -> str:
+    lines = [f"# 搜索「{query}」的候选项目", ""]
+    if query_en.lower() != query.lower():
+        lines.append(f"英文关键词：{query_en}")
+        lines.append("")
+    if not items:
+        lines.append("（没有符合条件的项目，可降低 --min-stars 或换关键词）")
+        return "\n".join(lines)
+    for i, it in enumerate(items, 1):
+        full = it.get("full_name", "")
+        desc = it.get("description") or ""
+        tags = classify(full.split("/")[-1], desc, it.get("topics"))
+        tag_text = "/".join(CATEGORY_ZH.get(t, t) for t in tags)
+        spdx = (it.get("license") or {}).get("spdx_id") or "未声明"
+        meta = " · ".join(x for x in [
+            f"★ {(it.get('stargazers_count') or 0):,}",
+            it.get("language") or "",
+            spdx,
+            f"更新 {(it.get('updated_at') or '')[:10]}",
+            tag_text,
+        ] if x)
+        lines.append(f"{i}. [{full}]({it.get('html_url', '')}) — {meta}")
+        if desc:
+            if translate:
+                zh, ok = translate_zh(desc)
+                desc = zh if ok else desc + "（翻译失败，显示原文）"
+            lines.append(f"   {desc}")
+        if it.get("_matched"):
+            lines.append(f"   匹配：{', '.join(it['_matched'])}")
+    lines += ["", "下一步：对感兴趣的候选跑 "
+              "`explain <owner/repo>` 深挖对比，再给推荐结论。"]
+    return "\n".join(lines)
+
+
+def cmd_search(args: argparse.Namespace) -> int:
+    if not args.query.strip():
+        raise ValueError("需求不能为空，如 search \"自托管相册\"")
+    if args.limit <= 0:
+        raise ValueError("--limit 必须为正整数")
+    if args.lang and not re.fullmatch(r"[A-Za-z0-9+#-]+", args.lang):
+        raise ValueError(f"语言名不合法：{args.lang!r}")
+    query_en = query_to_english(args.query)
+    items = fetch_search(query_en, sort=args.sort, limit=args.limit,
+                         lang=args.lang, min_stars=args.min_stars)
+    ranked = rank_candidates(items, query_en, limit=args.limit,
+                             max_age_days=args.max_age_days)
+    print(format_search(ranked, args.query, query_en,
+                        translate=not args.no_translate))
+    return 0
+
+
 # ---------------------------------------------------------------- main
 
 def build_parser() -> argparse.ArgumentParser:
@@ -957,6 +1189,20 @@ def build_parser() -> argparse.ArgumentParser:
     pt.add_argument("--no-translate", action="store_true",
                     help="简介不翻译，显示英文原文")
     pt.set_defaults(func=cmd_trending)
+
+    ps = sub.add_parser("search", help="按需求批量搜索候选仓库")
+    ps.add_argument("query", help="需求描述，中英文均可，如「自托管相册」")
+    ps.add_argument("--limit", type=int, default=10, help="候选数量")
+    ps.add_argument("--lang", help="按编程语言过滤，如 python")
+    ps.add_argument("--sort", choices=["stars", "updated"],
+                    default="stars", help="API 排序（结果再综合重排）")
+    ps.add_argument("--min-stars", type=int, default=50,
+                    help="最低星数过滤，0 为不过滤")
+    ps.add_argument("--max-age-days", type=int, default=730,
+                    help="过滤超过 N 天未更新的仓库，0 为不过滤")
+    ps.add_argument("--no-translate", action="store_true",
+                    help="简介不翻译，显示英文原文")
+    ps.set_defaults(func=cmd_search)
     return p
 
 
