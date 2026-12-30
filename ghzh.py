@@ -381,12 +381,21 @@ def extract_readme_excerpt(readme: str, limit: int = 1500) -> str:
 # ---------------------------------------------------------------- 翻译（独立模式）
 
 PROTECTED_TERMS = [
-    "GitHub", "API", "CLI", "SDK", "MCP", "LLM", "AI", "Python", "Rust",
+    ".agents", ".agent",
+    "user agents", "User agents", "User Agents", "USER AGENTS",
+    "user agent", "User agent", "User Agent", "USER AGENT",
+    "user-agents", "User-agents", "User-Agents", "USER-AGENTS",
+    "user-agent", "User-agent", "User-Agent", "USER-AGENT",
+    "GitHub", "CLI", "SDK", "MCP", "LLMs", "LLM", "Python", "Rust",
     "TypeScript", "JavaScript", "Go", "Java", "C++", "Docker", "Kubernetes",
     "Linux", "macOS", "Windows", "iOS", "Android", "Steam", "Unity",
     "Unreal", "Godot", "React", "Vue", "Node.js", "DeepSeek", "OpenAI",
-    "Claude", "ChatGPT", "GPT", "README", "MIT", "Apache", "GPL", "JSON",
+    "ChatGPT", "GPT", "README", "MIT", "Apache", "GPL", "JSON",
     "HTTP", "HTTPS", "URL", "CPU", "GPU", "Web", "App",
+    "RAG", "Codex", "Cursor", "Copilot", "Gemini", "Kimi", "Qwen",
+    "Llama", "Ollama", "Hugging Face", "LangChain", "PyTorch", "TensorFlow",
+    "Next.js", "Tailwind", "PostgreSQL", "Redis", "SQLite", "Supabase",
+    "Vercel", "Cloudflare",
 ]
 _translate_cache: dict[str, str] = {}
 
@@ -425,6 +434,28 @@ TERM_ZH: list[tuple[str, str]] = [
     ("coding agents", "编码智能体"), ("coding agent", "编码智能体"),
     ("autonomous agents", "自主智能体"),
     ("autonomous agent", "自主智能体"),
+    # API/AI 移入词典：长词条（api key / ai agent）先于短词条匹配，
+    # 避免 PROTECTED 先占位 API 后 "api key" 匹配不上被译成「API 键」
+    ("api keys", "API 密钥"), ("api key", "API 密钥"),
+    ("apis", "APIs"), ("api", "API"), ("ai", "AI"),
+    ("user agents", "user agents"), ("user agent", "user agent"),
+    ("user-agents", "user-agents"), ("user-agent", "user-agent"),
+    ("multi-agents", "多智能体"), ("multi-agent", "多智能体"),
+    ("build agents", "构建代理"), ("build agent", "构建代理"),
+    ("monitoring agents", "监控代理"), ("monitoring agent", "监控代理"),
+    ("agents", "智能体"), ("agent", "智能体"),
+    ("command prompt", "命令提示符"), ("shell prompt", "Shell 提示符"),
+    ("prompts", "提示词"), ("prompt", "提示词"),
+    ("access tokens", "访问令牌"), ("access token", "访问令牌"),
+    ("auth tokens", "认证令牌"), ("auth token", "认证令牌"),
+    ("api tokens", "API 令牌"), ("api token", "API 令牌"),
+    ("tokens", "tokens"), ("token", "token"),
+    ("embeddings", "向量嵌入"), ("embedding", "向量嵌入"),
+    ("fine-tuning", "微调"), ("fine tune", "微调"),
+    ("fine tuning", "微调"),
+    ("workflows", "工作流"), ("workflow", "工作流"),
+    ("inference engine", "推理引擎"),
+    ("claude code", "Claude Code"), ("claude", "Claude"),
 ]
 
 # 翻译后机翻腔修正
@@ -436,6 +467,9 @@ _POST_FIX: list[tuple[str, str]] = [
     (r"命令行界面界面", "命令行界面"),
     (r"开源源码", "开源"),
     (r"集装箱", "容器"),
+    (r"AI\s*代理(?![\u4e00-\u9fff])", "AI 智能体"),
+    (r"Claude\s*代码(?![\u4e00-\u9fff])", "Claude Code"),
+    (r"API\s*键(?![\u4e00-\u9fff])", "API 密钥"),
 ]
 
 
@@ -467,20 +501,23 @@ def _protect_terms(text: str) -> tuple[str, dict[str, str]]:
             mapping[key] = m.group(0)
             return key
         text = re.sub(pat, repl, text, flags=re.S)
+    # 词边界：下划线/点号连接的文件名与标识符（AGENTS.md、api_key、
+    # agent_id）不命中；句末句号（agent.）仍命中
+    left = r"(?<![A-Za-z0-9_])(?<![A-Za-z]\.)"
+    right = r"(?![A-Za-z0-9_])(?!\.[A-Za-z])"
     for term in sorted(PROTECTED_TERMS, key=len, reverse=True):
         def repl2(m, term=term):
             key = f"ZXQ{len(mapping)}QXZ"
             mapping[key] = m.group(0)
             return key
-        text = re.sub(rf"(?<![A-Za-z0-9]){re.escape(term)}(?![A-Za-z0-9])",
-                      repl2, text)
+        text = re.sub(rf"{left}{re.escape(term)}{right}", repl2, text)
     # 术语词典预替换为中文，占位保护不被翻译通道改写
     for en, zh in sorted(TERM_ZH, key=lambda x: -len(x[0])):
         def repl3(m, zh=zh):
             key = f"ZXQ{len(mapping)}QXZ"
             mapping[key] = zh
             return key
-        text = re.sub(rf"(?<![A-Za-z0-9]){re.escape(en)}(?![A-Za-z0-9])",
+        text = re.sub(rf"{left}{re.escape(en)}{right}",
                       repl3, text, flags=re.I)
     # 独立成行的 Contents 标题 -> 目录
     def repl4(m):

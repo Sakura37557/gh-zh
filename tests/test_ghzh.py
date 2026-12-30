@@ -247,6 +247,56 @@ class TestPolish(unittest.TestCase):
         self.assertLessEqual(len(out), 340)
         self.assertNotIn("Feature paragraph number 49", out)
 
+    def _translate_terms(self, text):
+        ghzh._translate_cache.clear()
+        with patch.object(ghzh, "_translate_google", lambda t: t):
+            out, ok = ghzh.translate_zh(text)
+        self.assertTrue(ok)
+        return out
+
+    def test_agent_term(self):
+        self.assertIn("智能体", self._translate_terms("agent"))
+        self.assertIn("智能体", self._translate_terms("agents"))
+        self.assertIn("多智能体", self._translate_terms("multi-agent"))
+
+    def test_claude_code_term(self):
+        self.assertIn("Claude Code",
+                      self._translate_terms("Claude Code"))
+        self.assertIn("Claude Code",
+                      self._translate_terms("claude code"))
+
+    def test_api_key_term(self):
+        for text in ("api key", "api keys", "API keys"):
+            self.assertIn("API 密钥", self._translate_terms(text))
+
+    def test_prompt_term(self):
+        self.assertIn("提示词", self._translate_terms("prompt"))
+        self.assertIn("向量嵌入", self._translate_terms("embedding"))
+        self.assertIn("微调", self._translate_terms("fine-tuning"))
+
+    def test_user_agent_term(self):
+        for text in ("user agent", "user-agent"):
+            out = self._translate_terms(text)
+            self.assertIn(text, out)
+            self.assertNotIn("智能体", out)
+
+    def test_terms_no_false_positive(self):
+        # 文件名/标识符不命中术语替换
+        for text in ("AGENTS.md", "CLAUDE.md", "api_key",
+                     "workflow.yml", "agent_id"):
+            self.assertEqual(self._translate_terms(text), text)
+        # 非 AI 语境
+        self.assertIn("命令提示符",
+                      self._translate_terms("command prompt"))
+        self.assertIn("构建代理", self._translate_terms("build agent"))
+        # 后修正不误伤正常中文短语
+        self.assertEqual(ghzh._fix_translation("Claude 代码库"),
+                         "Claude 代码库")
+        self.assertEqual(ghzh._fix_translation("AI 代理服务器"),
+                         "AI 代理服务器")
+        self.assertEqual(ghzh._fix_translation("API 键值对"),
+                         "API 键值对")
+
     def test_term_dictionary(self):
         ghzh._translate_cache.clear()
         with patch.object(ghzh, "_translate_google", lambda t: t):
